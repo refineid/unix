@@ -139,19 +139,17 @@ debug = 1
 
 # Release-profile hardening.
 #
-# `panic = "abort"` applies to the whole workspace (a profile setting,
-# not a per-package one). With it, a panic in the PKCS#11 cdylib cannot
-# unwind across the `extern "C"` boundary -- it aborts instead. To keep
-# a consuming host (Firefox/NSS) alive, every FFI entry point that runs
-# real work wraps its body in `std::panic::catch_unwind` and maps a
-# caught panic to a status code.
+# `panic = "unwind"` lets `std::panic::catch_unwind` at every PKCS#11 C ABI
+# entry point (in `refineid-pkcs11` and `C_GetFunctionList`) convert any
+# unexpected panic into `CKR_GENERAL_ERROR` instead of aborting a consuming
+# host process (Firefox / NSS / p11-kit).
 [profile.release]
 opt-level = 3
 lto = "thin"                 # cross-crate optimisation; fat LTO's memory peak OOMs 8 GB machines
 codegen-units = 1            # one unit per crate: reproducibility + better optimisation
 strip = "symbols"            # strip debug symbols from the final binary
 overflow-checks = true       # runtime overflow checks (off by default in release)
-panic = "abort"              # no unwinding; smaller binary, simpler crash model
+panic = "unwind"             # required so PKCS#11 FFI catch_unwind keeps Firefox/NSS alive
 debug = false                # no debug info in release binary
 
 [workspace.lints.clippy]
