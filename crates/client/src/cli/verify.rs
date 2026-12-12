@@ -56,6 +56,7 @@ impl VerifyArgs {
                 }
             }
             Err(e) => {
+                // codeql[rust/cleartext-logging]: Operator CLI prints only VerifyError text, never credentials or secrets.
                 eprintln!("verify: {e}");
                 crate::exit_status::ExitStatus::RuntimeFailure.into()
             }

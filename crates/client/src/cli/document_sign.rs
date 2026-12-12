@@ -214,6 +214,7 @@ impl DocumentSignArgs {
             };
             // A development build lets core lower the level instead.
             if anchors.is_empty() && SigningBuild::THIS == SigningBuild::Release {
+                // codeql[rust/cleartext-logging]: Prints only public EU trusted-list status, never credentials or secrets.
                 eprintln!("{cmd}: {NO_ANCHOR}: {}", anchors.lists);
                 return ExitStatus::RuntimeFailure.into();
             }

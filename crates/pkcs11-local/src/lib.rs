@@ -43,6 +43,7 @@ mod tests {
         let rv = unsafe { C_GetFunctionList(&raw mut list) };
         assert_eq!(rv, 0);
         assert!(!list.is_null());
+        // codeql[rust/access-invalid-pointer]: `list` was initialized by C_GetFunctionList and checked non-null above.
         let functions = unsafe { *list };
         assert_eq!(functions.version.major, PKCS11_V2_MAJOR);
     }

@@ -116,7 +116,10 @@ else
     fi
 
     if [ "$RUN_DOCS" = "1" ]; then
-        run_lane "cargo doc" env RUSTDOCFLAGS="-D warnings" run_cargo_for_affected doc --no-deps
+        run_cargo_doc() {
+            RUSTDOCFLAGS="-D warnings" run_cargo_for_affected doc --no-deps
+        }
+        run_lane "cargo doc" run_cargo_doc
     fi
 
     if [ "$RUN_AUDIT" = "1" ] && command -v cargo-audit > /dev/null 2>&1; then

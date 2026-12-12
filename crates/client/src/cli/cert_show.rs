@@ -31,6 +31,7 @@ impl CertShowArgs {
         let Self { path } = self;
         match crate::cert_show::show_cert(&path) {
             Ok(report) => {
+                // codeql[rust/cleartext-logging]: Operator CLI prints public X.509 certificate summary requested by `cert show`.
                 print!("{report}");
                 crate::exit_status::ExitStatus::Ok.into()
             }

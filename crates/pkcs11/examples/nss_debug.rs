@@ -200,6 +200,7 @@ mod probe {
         }
         // SAFETY: the module hands back a pointer to its static
         // vtable, which outlives the process's use of the module.
+        // codeql[rust/access-invalid-pointer]: `list` was initialized by C_GetFunctionList and checked non-null above.
         Ok(unsafe { &*list })
     }
 
@@ -303,6 +304,7 @@ mod probe {
         label: &str,
         object: CkObjectHandle,
     ) {
+        // codeql[rust/cleartext-logging]: Diagnostic example prints only public PKCS#11 object handle and label.
         println!("  {label} {object}:");
         let text_attrs = [(CKA_LABEL, "label")];
         for (attr, name) in text_attrs {

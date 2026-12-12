@@ -134,6 +134,7 @@ pub const fn reader_pick_status(err: &ReaderPickError) -> ExitStatus {
 /// map the [`ReaderPickError`] to its process [`ExitCode`] via
 /// [`reader_pick_status`].
 pub(super) fn reader_pick_exit(cmd: &str, err: &ReaderPickError) -> ExitCode {
+    // codeql[rust/cleartext-logging]: Operator CLI prints only ReaderPickError text, never credentials or secrets.
     eprintln!("{cmd}: {err}");
     reader_pick_status(err).into()
 }

@@ -122,6 +122,7 @@ impl CardArgs {
                 super::util::reader_pick_exit("card", &pe)
             }
             Err(e) => {
+                // codeql[rust/cleartext-logging]: Operator CLI prints only CardCheckError text, never credentials or secrets.
                 eprintln!("card: {e}");
                 crate::exit_status::ExitStatus::RuntimeFailure.into()
             }
