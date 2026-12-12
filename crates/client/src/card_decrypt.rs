@@ -293,6 +293,9 @@ where
                         "unexpected output length: got {got} bytes, expected {expected}"
                     ))
                 }
+                SignError::MalformedSignature => DecryptAuthError::Transport(
+                    "card returned a degenerate zero signature".to_owned(),
+                ),
                 SignError::UnsupportedKey { scheme, key } => {
                     DecryptAuthError::Transport(format!("{key:?} not supported under {scheme:?}"))
                 }

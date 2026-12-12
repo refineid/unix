@@ -863,6 +863,9 @@ fn sign_err_to_kind<TE: fmt::Display>(e: SignError<TE>) -> SignErrorKind {
         SignError::UnexpectedSignatureLength { got, .. } => {
             SignErrorKind::UnexpectedSignatureLength(got)
         }
+        SignError::MalformedSignature => {
+            SignErrorKind::Transport("card returned a degenerate zero signature".to_owned())
+        }
         SignError::UnsupportedKey { scheme, key } => {
             SignErrorKind::Transport(format!("{key:?} not supported under {scheme:?}"))
         }
