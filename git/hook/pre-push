@@ -4,8 +4,7 @@
 # Keep this script 100% POSIX sh compatible.
 #
 # Mandatory pre-push gate (git config core.hooksPath git/hook).
-# Runs the full build, test, Clippy, rustdoc, audit, and vet floor before
-# any push. Bypassing this hook (--no-verify) is prohibited.
+# Bypassing this hook (--no-verify) is prohibited.
 
 set -eu
 
@@ -36,6 +35,7 @@ check_commit_identities() {
     fi
 }
 
+remote="${1:-origin}"
 updates=$(mktemp "${TMPDIR:-/tmp}/unix-push-updates.XXXXXX")
 trap 'rm -f "$updates"' EXIT INT TERM
 cat > "$updates"
@@ -46,7 +46,7 @@ if [ -s "$updates" ]; then
             continue
         fi
         if is_zero_oid "$remote_sha"; then
-            base=$(git merge-base "$local_sha" "refs/remotes/${1:-origin}/main" 2>/dev/null || true)
+            base=$(git merge-base "$local_sha" "refs/remotes/$remote/main" 2>/dev/null || true)
             if [ -n "$base" ]; then
                 check_commit_identities "$base..$local_sha"
             else
@@ -58,7 +58,7 @@ if [ -s "$updates" ]; then
     done < "$updates"
 fi
 
-if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" push "${1:-origin}" < "$updates"; then
+if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" push "$remote" < "$updates"; then
     exit 0
 else
     status=$?
@@ -67,23 +67,39 @@ fi
 
 head=$(git rev-parse HEAD)
 if [ ! -s "$updates" ]; then
-    "$root/tools/verify-push.sh"
+    "$root/tools/verify-push.sh" --full
     exit $?
 fi
 
-while read -r _local_ref local_sha _remote_ref _remote_sha; do
+while read -r _local_ref local_sha _remote_ref remote_sha; do
     if is_zero_oid "$local_sha"; then
         continue
     fi
+    scope_base=""
+    if is_zero_oid "$remote_sha"; then
+        scope_base=$(git merge-base "$local_sha" "refs/remotes/$remote/main" 2>/dev/null || true)
+    elif git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+        scope_base="$remote_sha"
+    fi
+
     if [ "$local_sha" = "$head" ] && git diff --quiet && git diff --cached --quiet; then
-        "$root/tools/verify-push.sh"
+        if [ -n "$scope_base" ]; then
+            "$root/tools/verify-push.sh" --base "$scope_base" --head "$local_sha"
+        else
+            "$root/tools/verify-push.sh" --full
+        fi
         continue
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/unix-push.XXXXXX")
     git worktree add --detach --quiet "$tmp" "$local_sha"
     trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT INT TERM
     echo "pre-push: verifying $(git rev-parse --short "$local_sha") in a clean worktree"
-    (cd "$tmp" && git submodule update --init --quiet && CARGO_TARGET_DIR="${TMPDIR:-/tmp}/refineid-unix-pushed-commit" "$tmp/tools/verify-push.sh")
+    target_dir="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/refineid-unix-pushed-commit}"
+    if [ -n "$scope_base" ]; then
+        (cd "$tmp" && git submodule update --init --quiet && CARGO_TARGET_DIR="$target_dir" "$tmp/tools/verify-push.sh" --base "$scope_base" --head "$local_sha")
+    else
+        (cd "$tmp" && git submodule update --init --quiet && CARGO_TARGET_DIR="$target_dir" "$tmp/tools/verify-push.sh" --full)
+    fi
     git worktree remove --force "$tmp"
     trap 'rm -f "$updates"' EXIT INT TERM
 done < "$updates"

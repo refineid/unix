@@ -28,19 +28,25 @@ else
     [ "$status" -eq 1 ] || exit "$status"
 fi
 
+# Non-Rust script/hook/workflow edits never advance Cargo.lock, bump the
+# workspace version, or invoke cargo fmt / xtask.
+if ! git diff --cached --name-only | grep -q -E '\.rs$|^Cargo\.(toml|lock)$|/Cargo\.toml$|^crates/|^core$|^tools/xtask/|^flake\.(nix|lock)$'; then
+    sh "$root/tools/run-source-checks.sh" --meta-only
+    echo "pre-commit gates passed (meta-only)"
+    exit 0
+fi
+
 # Check the author's staged paths BEFORE updating Cargo.lock so commits
 # touching only workflows, hooks, or documentation never advance Cargo.lock
 # or bump the workspace version (#437).
-if git diff --cached --name-only | grep -q -v -E '^(\.github/|git/hook/|Documentation/)|\.md$|^LICENSE|^\.gitignore$|^\.editorconfig$' ; then
-    if [ -f "$root/Cargo.lock" ] && [ "${REFINEID_SKIP_CORE_UPDATE:-}" != "1" ]; then
-        "$root/tools/update-core.sh"
-        git add "$root/core" "$root/Cargo.lock"
-    fi
-    stamped=$("$root/tools/version-stamp.sh")
-    if [ -n "$stamped" ]; then
-        echo "$stamped"
-        git add "$root/Cargo.toml" "$root/Cargo.lock"
-    fi
+if [ -f "$root/Cargo.lock" ] && [ "${REFINEID_SKIP_CORE_UPDATE:-}" != "1" ]; then
+    "$root/tools/update-core.sh"
+    git add "$root/core" "$root/Cargo.lock"
+fi
+stamped=$("$root/tools/version-stamp.sh")
+if [ -n "$stamped" ]; then
+    echo "$stamped"
+    git add "$root/Cargo.toml" "$root/Cargo.lock"
 fi
 
 exec "$root/tools/verify-commit.sh"
