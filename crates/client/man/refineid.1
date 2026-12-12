@@ -1,0 +1,810 @@
+.\" Copyright 2026 Petri Koistinen
+.\"
+.\" Licensed under the Apache License, Version 2.0 (the "License");
+.\" you may not use this file except in compliance with the License.
+.\" You may obtain a copy of the License at
+.\"
+.\"     https://www.apache.org/licenses/LICENSE-2.0
+.\"
+.\" Unless required by applicable law or agreed to in writing, software
+.\" distributed under the License is distributed on an "AS IS" BASIS,
+.\" WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+.\" implied. See the License for the specific language governing
+.\" permissions and limitations under the License.
+.Dd October 31, 2026
+.Dt REFINEID 1
+.Os
+.Sh NAME
+.Nm refineid
+.Nd Finnish identity card tool
+.Sh SYNOPSIS
+.Nm
+.Op Fl v
+.Ar command
+.Op Ar argument ...
+.Nm
+.Ar command
+.Cm help
+.Nm
+.Fl V | Fl -version
+.Sh DESCRIPTION
+.Nm
+reads, manages and signs with a FINEID card, the Finnish identity card,
+in a PC/SC reader or in a phone paired with
+.Nm
+.Cm phone pair .
+.Pp
+Without a command, or with
+.Cm help ,
+.Fl h
+or
+.Fl -help ,
+.Nm
+lists the everyday commands, one line each;
+.Nm
+.Cm expert
+lists the advanced ones.
+.Nm
+.Ar command
+.Cm help ,
+or
+.Fl h
+or
+.Fl -help
+among a command's arguments, shows that command's options.
+.Nm
+.Cm card help ,
+.Nm
+.Cm pin help ,
+.Nm
+.Cm document help ,
+.Nm
+.Cm phone help ,
+.Nm
+.Cm cert help
+and
+.Nm
+.Cm reader help
+list a group's commands.
+.Pp
+A command word may be shortened to any prefix that names one command:
+.Nm
+.Cm doc s
+is
+.Nm
+.Cm document sign .
+A prefix that fits several commands is refused with the candidates.
+Scripts spell commands out; a prefix that is unique today may not be
+after a command is added.
+.Pp
+The commands fall into groups:
+.Bl -tag -width Ds
+.It Cm card
+The card: readout, eMRTD data, raw signatures, decryption and public
+keys.
+.It Cm pin
+The card's PINs: activation, change and unblock.
+.It Cm document
+Signed documents a counterparty can open.
+.It Cm phone
+The paired phone, whose card the computer uses over the network.
+.It Cm verify , cert
+Offline signature and certificate tools.
+.It Cm reader
+The card reader itself.
+.El
+.Pp
+A command acting on a card targets one card; when several cards are
+connected,
+.Fl -reader Ar substr
+narrows the choice to readers whose name contains
+.Ar substr .
+PINs are always read from the terminal, never from the command line,
+and nothing is echoed while one is typed.
+.Pp
+An operation, a command that changes the card, a file or the pairing,
+prints nothing when it succeeds: the PIN prompt is all it shows.
+With
+.Fl v
+it prints its step report on the standard output.
+A query, such as
+.Cm card ,
+.Cm phone ,
+.Cm document verify ,
+.Cm verify
+or
+.Cm cert show ,
+prints its result.
+Errors go to the standard error, and the exit status tells success from
+failure; see
+.Sx EXIT STATUS .
+.Sh OPTIONS
+These options are global.
+.Bl -tag -width Ds
+.It Fl h , Fl -help
+As the first argument, list the commands; after a command, show its
+options.
+.It Fl V , Fl -version
+Print the version and exit.
+No command prints the version otherwise.
+.It Fl v , Fl -verbose
+Show what each step did.
+Without it an operation prints nothing on success.
+Recognised anywhere on the command line, so no option value can be
+spelled like it.
+.El
+.Sh COMMANDS
+.Bl -tag -width Ds
+.It Xo
+.Cm card
+.Op Fl -offline
+.Op Fl -reader Ar substr
+.Op Fl -no-can
+.Op Fl -crl-file Ar path
+.Op Fl -save-cert Ar dir
+.Op Fl -remote
+.Xc
+Per-card readout: certificates, chain walk and revocation, PIN retry
+counters, and with the CAN the eMRTD section.
+With no card in a reader, reads the card through the paired phone.
+A certificate's
+.Li chain verified
+row reads
+.Li ok
+when its issuing CA, or the on-card root that issued that CA, is a
+certificate-issuing service the EU trusted lists name; the on-card
+root alone anchors nothing.
+With no list at hand it reads
+.Li skipped (not anchored: trusted lists not fetched) ,
+and with lists at hand but not the Finnish one,
+.Li skipped (Finnish trusted list unavailable: reason) ;
+neither is a failure of the card.
+Without
+.Fl -no-can
+on a terminal, prompts for the CAN; an empty answer skips the eMRTD
+section.
+.Bl -tag -width Ds
+.It Fl -offline
+Skip every network fetch; the cached trusted lists are used as they
+are.
+.It Fl -no-can
+Skip the eMRTD section without a prompt.
+.It Fl -crl-file Ar path
+Use a pre-fetched CRL instead of fetching one over HTTP.
+.It Fl -save-cert Ar dir
+Write each slot's certificate DER to
+.Ar dir .
+.It Fl -remote
+Read the card through the paired phone only.
+.El
+.It Xo
+.Cm pin activate
+.Op Cm 1 | 2
+.Op Fl -allow-reactivate
+.Op Fl -reader Ar substr
+.Xc
+First-time DVV card activation.
+Prompts for the activation PIN, then the new Basic PIN 1 and
+Signature PIN 2, Basic PIN 1 set first; with
+.Cm 1
+or
+.Cm 2 ,
+only that PIN.
+The card is fully active once both are set; after one PIN, a line on
+the standard error says when the other still looks unactivated.
+The card decides the activation PIN: a citizen card issued before
+13 January 2026, and every organization card, takes the 8-digit
+activation PIN, which is the PUK; a citizen card issued from that day
+takes the 7-digit preset activation PIN.
+A wrong activation PIN spends one of its tries: the PUK's for the
+8-digit code, the PIN's own for the preset activation PIN.
+A PIN the card does not show to await activation counts as already
+activated.
+.Bl -tag -width Ds
+.It Fl -allow-reactivate
+Run on a card whose PIN already looks activated.
+.El
+.It Xo
+.Cm pin change
+.Cm 1 | 2
+.Op Fl -reader Ar substr
+.Xc
+Rotate Basic PIN 1, the authentication PIN, or Signature PIN 2, the
+qualified-signature PIN.
+Prompts for the current PIN, then the new PIN twice.
+.It Xo
+.Cm pin unblock
+.Cm 1 | 2
+.Op Fl -reader Ar substr
+.Xc
+Unblock Basic PIN 1 or Signature PIN 2 with the PUK and set a new PIN.
+A wrong PUK decrements the PUK counter; exhausting it permanently
+bricks the card.
+.It Xo
+.Cm document sign
+.Ar file ...
+.Op Fl -format Ar format
+.Op Fl -out Ar path
+.Op Fl -slot Cm qualified | auth
+.Op Fl -reason Ar text
+.Op Fl -location Ar text
+.Op Fl -reader Ar substr
+.Op Fl -no-stamp
+.Op Fl -timestamp Ar url ...
+.Xc
+Sign
+.Ar file
+into a format a counterparty can open.
+Several PDFs are signed one by one, each with its own seal; any other
+set, or a container
+.Fl -format ,
+goes into one container under one signature.
+PIN2 and the qualified-signature key are used by default, and the PIN
+is asked once for the whole run, when everything else is in order.
+With no card in a reader, the paired phone signs, and PIN2 is typed on the phone.
+Signs at LTA, embedded evidence plus an archive timestamp, for every
+format; a release build writes no other level.
+The evidence's chain must end at a certificate-issuing service the EU
+trusted lists name (and timestamp tokens at a time-stamping service the
+EU trusted lists name); with no verified trusted lists at hand the
+signing is refused before the card is used, and a chain that can never
+reach one is refused before PIN2 is sent.
+On-card CA certificates are used in memory only as chain-building hints
+and are never stored on disk or trusted on their own.
+When the evidence or the archive timestamp cannot be had after
+signing, nothing is written.
+A development build instead writes the highest level it reached, B-LT,
+B-T or B-B, under a name ending in
+.Ql -dev- Ns Ar level
+before the extension, and says so on standard error with the reason,
+even without
+.Fl v .
+.Bl -tag -width Ds
+.It Fl -format Ar format
+.Bl -tag -width "cades-detached" -compact
+.It Cm pades
+signature inside the PDF
+.It Cm cades
+CMS, document attached
+.It Cm cades-detached
+CMS, document left outside
+.It Cm asice | bdoc
+ASiC-E container with XAdES; one format, two names
+.It Cm asice-cades
+ASiC-E container with CAdES
+.El
+The default is
+.Cm pades
+when every file is a PDF and
+.Cm asice
+otherwise.
+A one-file format signs each file.
+.It Fl -out Ar path
+The finished document; only when the run makes one.
+The default is
+.Dq Ar stem Ns -signed- Ns Ar time . Ns Ar ext
+with the UTC time, beside the
+.Ar file ,
+or beside the first
+.Ar file
+with stem
+.Dq portfolio
+for a container of several.
+The time is the signature timestamp's, else the clock's.
+.It Fl -slot Cm qualified | auth
+The key to sign with; qualified by default.
+.It Fl -reason Ar text
+The PAdES /Reason.
+.It Fl -location Ar text
+The PAdES /Location.
+.It Fl -timestamp Ar url
+An RFC 3161 timestamp authority URL, or a named set.
+The default is
+.Lk http://timestamp.sectigo.com/qualified .
+Repeat for alternatives; a failed answer is skipped, and signing fails
+when none remains.
+.Fl -timestamp Cm eu-qualified
+names public EU endpoints.
+.It Fl -no-stamp
+No visible mark on the page; the signature stays invisible.
+By default a PAdES signature puts a red seal on the last page asking the
+reader to check the document's electronic signature.
+Its middle lines are in the language of the locale, see
+.Sx ENVIRONMENT ,
+and its band carries two other languages.
+The seal names no one; the signature in the file is the evidence.
+.El
+.It Xo
+.Cm document verify
+.Op Fl -refresh-trust
+.Ar file ...
+.Xc
+Verify the signatures of a signed document: a PDF carrying PAdES
+signatures, an ASiC-E or BDOC container, or a CMS structure with the
+document attached.
+The trust anchors are the qualified certificate-issuing and
+time-stamping services the EU trusted lists name (ETSI TS 119 612):
+the list of the lists, read under the Official Journal's signing
+certificates, and the national lists it points at.
+The lists are kept in the cache directory named under
+.Sx FILES
+and fetched again when one is past its next update, the cache is
+thirty days old, or
+.Fl -refresh-trust
+is given; a fetch that fails leaves the cached lists in use.
+.Bl -tag -width Ds
+.It Fl -refresh-trust
+Fetch the trusted lists before judging.
+.El
+.Pp
+Prints one record per signature, records separated by one blank
+line.
+Each line of a record is a key, a colon, a space and the value; no
+line is indented or padded.
+.Bl -tag -width "countersigns:"
+.It Li file\&:
+the file as named on the command line.
+.It Li signer\&:
+the signer certificate's common name exactly as the certificate
+spells it, or its whole subject when it has none.
+.It Li countersigns\&:
+on an XAdES counter-signature only, the
+.Li signer
+of the signature it counter-signs.
+A counter-signature is a record like any signature, and its verdict
+leaves the exit status as it is.
+.It Li signed\&:
+the time a verified timestamp proves the signature existed, or
+.Li -
+when the signature is judged as of now.
+.It Li verdict\&:
+.Li valid ,
+.Li indeterminate ,
+.Li not valid ,
+.Li revoked
+or
+.Li unsupported ,
+the three answers of ETSI EN 319 102-1 with revoked and unsupported
+told apart from not valid.
+.It Li reason\&:
+one line per cause of a verdict other than valid or revoked.
+For
+.Li not valid ,
+what is proven wrong:
+.Li document changed
+or
+.Li signature invalid .
+For
+.Li indeterminate ,
+what could not be established:
+.Li certificate chain unverified ,
+.Li certificate chain search exhausted: too many issuers in the document
+(the search for the signer's chain spent its whole budget of signature
+verifications, which no legitimate document comes near)
+or
+.Li revocation status unknown ,
+and
+.Li trusted lists not fetched: nothing can be anchored
+after an unverified chain when no trusted list is at hand.
+For
+.Li unsupported ,
+.Li profile not supported .
+.El
+.Pp
+A signature is valid when the document is unchanged since it was
+signed, the signature verifies, the signer chains to a trust anchor
+granted at the signing time, and a verified revocation answer says
+the signer was not revoked.
+It is indeterminate when nothing is proven wrong but the chain could
+not be built or no revocation answer could be verified, as happens
+offline for a document that does not carry its own answers; a
+document RefineID signs carries them.
+A timestamp proves the signing time: the chain and revocation are
+judged at the earliest time a proven signature timestamp, or a proven
+document timestamp covering the signature, sets.
+Without one the signature is judged as of now.
+A revocation at or before the proven time makes the verdict
+.Li revoked ;
+one after it does not, unless its reason is
+.Li keyCompromise ,
+.Li cACompromise
+or
+.Li aACompromise .
+Without a proven time any revocation does.
+A signer on a verified chain the document carries no revocation
+answer for is looked up over OCSP or CRL.
+With
+.Fl v
+a record also carries, after the verdict and its reasons:
+.Bl -tag -width "document-timestamp:"
+.It Li intact\&:
+.Li yes
+or
+.Li no .
+.It Li signature\&:
+.Li yes
+or
+.Li no .
+.It Li chain\&:
+the common names of the certificates above the signer, joined by
+.Li " > " ,
+ending in the trust anchor; a path that reaches no anchor ends in
+.Li " > -" .
+.It Li claimed\&:
+the signing time the signature claims, or
+.Li - .
+.It Li timestamp\&:
+one line per signature timestamp, then per archive timestamp: its
+time and
+.Li proven ,
+or
+.Li unproven
+when it does not verify over the signature or its signer's path
+reaches no time-stamping anchor.
+Only a proven timestamp sets
+.Li signed\&: .
+.It Li timestamp-chain\&:
+after each timestamp, its signer's path in the same form, starting
+at the signer, or
+.Li -
+when the timestamp did not verify.
+.It Li revocation\&:
+.Li good
+and the time of the answer,
+.Li revoked ,
+the revocation time and the reason as RFC 5280 names it
+.Po
+.Li keyCompromise ,
+.Li cACompromise ,
+.Li affiliationChanged ,
+.Li superseded ,
+.Li cessationOfOperation ,
+.Li certificateHold ,
+.Li removeFromCRL ,
+.Li privilegeWithdrawn ,
+.Li aACompromise
+or
+.Li unspecified ,
+also when the answer states none or a code RFC 5280 does not
+assign
+.Pc ,
+or
+.Li not checked .
+.It Li document-timestamp\&:
+one line per document timestamp covering the signature: its time and
+.Li proven ,
+or
+.Li unproven
+on the same terms as a signature timestamp.
+An unproven document timestamp proves nothing.
+.It Li trust-lists\&:
+the time the trusted lists the anchors come from were fetched, then
+.Li stale
+when one is past its next update, or
+.Li none
+when no list is at hand.
+.El
+.Pp
+A file that cannot be judged prints a record of
+.Li file\&:
+and
+.Li error\&: .
+The verdict is computed from the document's own bytes, including the
+certificates and revocation answers a level-LT signature embeds.
+Times are ISO 8601 in UTC.
+Control characters in a value are written as
+.Li \ex
+and two hexadecimal digits, and a
+.Li >
+in a name on a path as
+.Li \e> ,
+so every record line stays one line and
+.Li " > "
+only separates.
+Exits 70 when any file cannot be judged, else 1 when any signature
+is not valid, revoked or unsupported, else 0.
+.It Cm phone
+Show the paired phone.
+.It Cm phone pair
+Pair with a phone running RefineID.
+Start pairing on the phone and type the six-character code it shows.
+The code is read from the prompt only, never from the command line.
+.It Cm phone unpair
+Forget the paired phone.
+.El
+.Sh ADVANCED COMMANDS
+.Nm
+.Cm expert
+lists these: the card's raw keys and data, the test login through the
+phone, offline certificate tools and the reader itself.
+.Bl -tag -width Ds
+.It Xo
+.Cm card emrtd
+.Op Fl -save-face Ar path
+.Op Fl -save-signature Ar path
+.Op Fl -reader Ar substr
+.Xc
+eMRTD file extraction: the same read as the eMRTD section of
+.Cm card ,
+plus options that write artefacts to disk.
+Prompts for the CAN.
+.Bl -tag -width Ds
+.It Fl -save-face Ar path
+Write the face image.
+.It Fl -save-signature Ar path
+Write the displayed-signature image.
+.It Fl -reader Ar substr
+Narrow to readers whose name contains
+.Ar substr .
+.El
+.It Xo
+.Cm card sign-auth | sign-qualified
+.Fl -in Ar path
+.Fl -out Ar path
+.Op Fl -save-cert Ar path
+.Op Fl -reader Ar substr
+.Xc
+Raw signature over a file:
+.Cm sign-auth
+with PIN1 and the authentication key,
+.Cm sign-qualified
+with PIN2 and the qualified-signature key.
+The signature is verified locally against the on-card certificate.
+.Bl -tag -width Ds
+.It Fl -in Ar path
+The input file.
+.It Fl -out Ar path
+The output file for the raw signature.
+.It Fl -save-cert Ar path
+Also write the signing certificate's DER.
+.El
+On the contactless interface, prompts for the CAN.
+.It Xo
+.Cm card decrypt-auth
+.Fl -in Ar path
+.Fl -out Ar path
+.Op Fl -reader Ar substr
+.Xc
+Decrypt
+.Fl -in
+with PIN1 and the authentication key into
+.Fl -out .
+.It Xo
+.Cm card pubkey
+.Op Fl -slot Cm auth | qualified
+.Op Fl -format Cm ssh | pem
+.Op Fl -out Ar path
+.Op Fl -reader Ar substr
+.Op Fl -comment Ar string
+.Xc
+Export the public key from an on-card certificate.
+No PIN is needed.
+.Bl -tag -width Ds
+.It Fl -slot Cm auth | qualified
+The key to export.
+.It Fl -format Cm ssh | pem
+An OpenSSH public key line or a PEM SubjectPublicKeyInfo.
+.It Fl -out Ar path
+Write all blocks to
+.Ar path
+instead of the standard output.
+.It Fl -comment Ar string
+The SSH comment; the default is the certificate's common name and
+serial number.
+.El
+.It Xo
+.Cm card export-all
+.Ar dir
+.Op Fl -reader Ar substr
+.Xc
+Write every public artefact to
+.Ar dir .
+No PIN, no network.
+.It Cm scs
+Serve the Signature Creation Service on
+.Lk https://127.0.0.1:53952
+until interrupted: web pages sign through the local card.
+The first run generates the server identity and prints its
+certificate fingerprint; later runs reuse it.
+Every signature prompts for its PIN, naming the site and the digest.
+.It Cm phone auth Op Ar url
+Log in to a TLS site with the card in the paired phone and print the
+response's status line.
+.Ar url
+defaults to
+.Lk https://card.refineid.fi .
+.It Xo
+.Cm verify
+.Fl -cert Ar path
+.Fl -in Ar path
+.Fl -sig Ar path
+.Xc
+Offline signature verification; reports ok or FAILED.
+.Bl -tag -width Ds
+.It Fl -cert Ar path
+The certificate, PEM or DER, detected automatically.
+.It Fl -in Ar path
+The message that was signed.
+.It Fl -sig Ar path
+The raw signature.
+.El
+.It Cm cert show Ar path
+Print a certificate's fields and its SHA-256 fingerprint.
+PEM or DER, detected automatically.
+.It Xo
+.Cm cert chain
+.Ar cert
+.Op Fl -issuer-dir Ar dir
+.Op Fl -aia-fetch
+.Xc
+Walk the certificate chain upward, verifying each child against its
+issuer.
+.Bl -tag -width Ds
+.It Fl -issuer-dir Ar dir
+A directory of candidate issuer certificates.
+.It Fl -aia-fetch
+Fetch missing issuers over HTTP via AIA caIssuers.
+.El
+.It Xo
+.Cm reader keyboard
+.Op Cm status | on | off
+.Op Fl -reader Ar substr
+.Xc
+Show or set the keyboard (HID) interface of an ACS reader.
+A phone hides its on-screen keyboard while the reader acts as a
+keyboard.
+The new mode takes effect when the reader is plugged in again.
+Setting the mode prints nothing on success.
+.Bl -tag -width Ds
+.It Cm status
+Show the mode; the default.
+.It Cm on
+Keyboard and card reader.
+.It Cm off
+Card reader only.
+.El
+.El
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev LC_ALL , LC_MESSAGES , LANG
+The first one set and non-empty chooses the language of the seal
+.Cm document sign
+draws: Finnish for
+.Li fi ,
+Swedish for
+.Li sv ,
+Estonian for
+.Li et ,
+English otherwise.
+.It Ev XDG_CONFIG_HOME , HOME , SNAP_USER_COMMON
+Locate the pairing store; see
+.Sx FILES .
+.It Ev XDG_CACHE_HOME , HOME
+Locate the EU trusted-list cache; see
+.Sx FILES .
+.It Ev SSL_CERT_FILE , SSL_CERT_DIR
+Name the TLS root certificates on systems other than macOS, in place
+of the system bundle.
+On macOS the system's trust settings judge every TLS server.
+.It Ev REFINEID_TLS_MAX
+Set to
+.Li 1.2
+to cap TLS at version 1.2.
+.It Ev REFINEID_PIN1 , REFINEID_PIN2
+Read instead of the PIN prompt by
+.Cm card sign-auth ,
+.Cm card sign-qualified
+and
+.Cm document sign ,
+only in a debug build with the
+.Li pin-env-debug
+feature.
+.It Ev REFINEID_CURRENT_PIN1 , REFINEID_CURRENT_PIN2 , \
+REFINEID_NEW_PIN1 , REFINEID_NEW_PIN2 , REFINEID_ACTIVATION_PIN
+Read instead of the prompts by
+.Cm pin change ,
+.Cm pin unblock
+and
+.Cm pin activate ,
+only in a debug build with the
+.Li pin-env-debug
+feature.
+.El
+.Sh FILES
+.Bl -tag -width Ds
+.It Pa $XDG_CONFIG_HOME/refineid/rapp-pairs/
+The pairing store: one owner-only file per paired phone, holding the
+pairing's private key.
+Without
+.Ev XDG_CONFIG_HOME ,
+.Pa $HOME/.config/refineid/rapp-pairs/ ;
+under a Snap,
+.Pa $SNAP_USER_COMMON/.config/refineid/rapp-pairs/ .
+.It Pa $XDG_CONFIG_HOME/refineid/scs-identity/
+The SCS server identity: the P-256 private key
+.Pa ( key.p8 )
+and its self-signed certificate
+.Pa ( cert.der ) ,
+both owner-only, generated on the first
+.Cm scs
+run.
+Without
+.Ev XDG_CONFIG_HOME ,
+.Pa $HOME/.config/refineid/scs-identity/ ;
+under a Snap,
+.Pa $SNAP_USER_COMMON/.config/refineid/scs-identity/ .
+Deleting the directory makes the next run generate a new identity,
+which browsers must be told to trust again.
+.It Pa $XDG_CACHE_HOME/refineid/trusted-lists/
+The EU trusted lists
+.Cm card ,
+.Cm document sign
+and
+.Cm document verify
+anchor on: one owner-only file per list, its location, fetch time and
+next update, then the list as fetched and verified against the EU
+Official Journal LOTL signers.
+Without
+.Ev XDG_CACHE_HOME ,
+.Pa $HOME/.cache/refineid/trusted-lists/ .
+A privileged process keeps no such cache.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+Success, or help or version shown on request.
+.It 1
+.Cm verify
+rejected the signature,
+.Cm document verify
+judged every file and found a signature that is not valid,
+unsupported or revoked, or
+.Cm cert chain
+reached no self-signed root, or
+.Cm phone auth
+received a 4xx or 5xx status; a redirect counts as success.
+.It 2
+.Cm document verify
+judged every file, rejected none, and found a signature whose verdict
+is indeterminate.
+.It 64
+The command line was not understood
+.Pq Dv EX_USAGE .
+.It 65
+No PC/SC reader is connected.
+.It 66
+Readers are connected but no card is present.
+.It 70
+A transport, parse, signing or paired-phone failure
+.Pq Dv EX_SOFTWARE .
+.It 77
+The card or local policy rejected a PIN or the PUK.
+.El
+.Sh EXAMPLES
+Read the card in the only reader:
+.Dl $ refineid card
+.Pp
+Sign a PDF with the qualified-signature key:
+.Dl $ refineid document sign report.pdf
+.Pp
+Verify the signed PDF:
+.Bd -literal -offset indent
+$ refineid document verify report-signed-2026-01-31T10-15-00Z.pdf
+file: report-signed-2026-01-31T10-15-00Z.pdf
+signer: SURNAME GIVEN 12345678X
+signed: 2026-01-31T10:15:09Z
+verdict: valid
+.Ed
+.Pp
+List the signers of every valid signature:
+.Dl $ refineid document verify *.pdf | awk -F': ' '$1 == \(dqsigner\(dq { s = $2 } $0 == \(dqverdict: valid\(dq { print s }'
+.Pp
+Show the options of one command:
+.Dl $ refineid pin change help
+.Sh SEE ALSO
+.Xr pcscd 8
+.Rs
+.%Q Digital and Population Data Services Agency
+.%T FINEID specification
+.%U https://dvv.fi/en/fineid-specifications
+.Re

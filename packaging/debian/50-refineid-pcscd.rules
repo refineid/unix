@@ -1,0 +1,19 @@
+// Grant the active local desktop session access to pcscd and to the
+// card without a polkit prompt. Non-local or inactive sessions (such
+// as SSH logins or other accounts on a multi-user host) are NOT
+// granted silent access by default, preventing other accounts from
+// sending APDU attempts that exhaust PIN or PUK retry counters.
+//
+// On a single-user workstation where you intentionally use RefineID
+// over SSH, create /etc/polkit-1/rules.d/49-refineid-pcscd-remote.rules
+// as documented in packaging/debian/README.md.
+//
+// Installed by the refineid-pkcs11 Debian package.
+
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.debian.pcsc-lite.access_pcsc" ||
+         action.id == "org.debian.pcsc-lite.access_card") &&
+        subject.local && subject.active) {
+        return polkit.Result.YES;
+    }
+});

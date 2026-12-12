@@ -1,0 +1,660 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! `refineid card decrypt-auth`: RSA-PKCS1v15 decrypt with the
+//! card's auth key.
+//!
+//! Reads a 384-byte ciphertext (RSA-3072 modulus length), VERIFY
+//! PIN1, MSE:Set CT to the auth key, PSO:DECIPHER (with command
+//! chaining for the 385-byte body), writes the unpadded plaintext
+//! to disk. The auth-key decrypt path is what TLS RSA key
+//! exchange and S/MIME envelopes need.
+
+use alloc::fmt;
+use std::io::Write as _;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+
+use refineid_apdu::CardTransport;
+use refineid_auth::{
+    AuthError, CredentialInputError, FlooredCredential, Pin1, PinOps as _, PinReferenceScheme,
+    PinSlot, RetryFloorRefusal, VerifyOutcome, check_retry_floor_with_scheme,
+};
+use refineid_card_ops::CardOpsBackend;
+use refineid_pcsc::{
+    PcscError, ReaderAccessCap, ReaderBackendOps as _, ReaderFilter, ReaderPickError,
+};
+use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _};
+use refineid_sign::commands::DecipherAlgRef;
+use refineid_sign::{
+    KeyRef, RSA_3072_MODULUS_BYTES, RsaCryptogram, SignError, SignOps as _, SignScheme,
+};
+
+use crate::pin_source::{PinEntryError, PinSource};
+
+/// Inputs.
+#[derive(Debug)]
+pub struct DecryptAuthOptions {
+    /// Filesystem path to the 384-byte RSA-3072 ciphertext
+    /// (matches the modulus octet count).
+    pub input: PathBuf,
+    /// Filesystem path where the unpadded plaintext bytes will
+    /// be written. The card strips PKCS#1 v1.5 padding before
+    /// returning, so this file holds only the plaintext payload.
+    pub output: PathBuf,
+    /// PIN1, gating the auth key. Obtained after the card is found
+    /// and its counter checked; zeroized at function return.
+    pub pin: PinSource,
+    /// Optional reader-name substring; required when more than
+    /// one card is present.
+    pub reader_filter: Option<String>,
+}
+
+/// One reader's worth of decrypt output.
+#[derive(Debug, Clone)]
+pub struct DecryptReport {
+    /// PC/SC reader name the decrypt APDU chain landed against.
+    pub reader: String,
+    /// Length of the input ciphertext in bytes (`RSA_3072_MODULUS_BYTES`).
+    pub ciphertext_len: usize,
+    /// Length of the unpadded plaintext returned by the card.
+    pub plaintext_len: usize,
+    /// Filesystem path the plaintext was written to.
+    pub plaintext_path: PathBuf,
+}
+
+/// Error returned from the auth-key decrypt entrypoint.
+#[derive(Debug)]
+pub enum DecryptAuthError {
+    /// Reader-selection failure (none / multiple / bad filter).
+    ReaderPick(ReaderPickError),
+    /// PC/SC connect / transmit error.
+    Pcsc(PcscError),
+    /// Ciphertext file I/O failure.
+    InputRead {
+        /// Filesystem path the read was attempted against.
+        path: PathBuf,
+        /// Underlying `std::io::Error`.
+        source: std::io::Error,
+    },
+    /// Plaintext output I/O failure.
+    PlaintextWrite {
+        /// Filesystem path the write was attempted against.
+        path: PathBuf,
+        /// Underlying `std::io::Error`.
+        source: std::io::Error,
+    },
+    /// Ciphertext wasn't exactly `RSA_3072_MODULUS_BYTES = 384` bytes.
+    WrongCiphertextLength(usize),
+    /// VERIFY of PIN1 returned a non-Ok outcome.
+    PinRejected(VerifyOutcome),
+    /// The retry floor refused the PIN1 VERIFY.
+    RetryFloor(RetryFloorRefusal),
+    /// PIN entry ended without a PIN; nothing was presented.
+    PinEntry(PinEntryError),
+    /// The card in the reader is not the card the PIN was entered for.
+    CardChanged,
+    /// Local-policy rejection on PIN1 (length / non-digit) before any APDU went out.
+    PinPolicy(CredentialInputError),
+    /// `SELECT PKCS#15 application` failed.
+    Pkcs15Select(String),
+    /// Card returned an unexpected status word at one of the decrypt-chain stages.
+    DecryptSw {
+        /// Pipeline stage label (e.g. `"MSE:Set CT"`, `"PSO:DECIPHER"`).
+        stage: &'static str,
+        /// Card-returned status word per ISO 7816-4 §5.1.3.
+        sw: u16,
+    },
+    /// Lower-level transport / APDU failure not covered by the per-stage variants.
+    Transport(String),
+}
+
+impl fmt::Display for DecryptAuthError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReaderPick(e) => write!(f, "{e}"),
+            Self::Pcsc(e) => write!(f, "PC/SC: {e}"),
+            Self::InputRead { path, source } => {
+                write!(f, "read ciphertext {}: {source}", path.display())
+            }
+            Self::PlaintextWrite { path, source } => {
+                write!(f, "write plaintext {}: {source}", path.display())
+            }
+            Self::WrongCiphertextLength(n) => write!(
+                f,
+                "ciphertext is {n} bytes; RSA-3072 decrypt expects exactly {RSA_3072_MODULUS_BYTES}"
+            ),
+            Self::PinRejected(VerifyOutcome::WrongPin { retries_left }) => {
+                write!(
+                    f,
+                    "Basic PIN 1 rejected (wrong PIN, {retries_left} retries left)"
+                )
+            }
+            Self::PinRejected(VerifyOutcome::Locked) => {
+                write!(f, "Basic PIN 1 is blocked -- card needs a PUK unblock")
+            }
+            Self::PinRejected(VerifyOutcome::Other(sw)) => {
+                write!(f, "Basic PIN 1 verify: unexpected SW={:#06X}", sw.as_u16())
+            }
+            Self::PinRejected(VerifyOutcome::Ok) => {
+                write!(f, "internal: PinRejected(Ok) is not an error state")
+            }
+            Self::RetryFloor(refusal) => write!(f, "{refusal}"),
+            Self::PinEntry(e) => write!(f, "{e}"),
+            Self::CardChanged => f.write_str(crate::card_sign::CARD_CHANGED_DURING_PROMPT),
+            Self::PinPolicy(r) => write!(f, "Basic PIN 1 rejected locally: {r}"),
+            Self::Pkcs15Select(s) => write!(f, "SELECT PKCS#15 app: {s}"),
+            Self::DecryptSw { stage, sw } => {
+                write!(f, "decrypt failed at {stage}: SW={sw:#06X}")
+            }
+            Self::Transport(s) => write!(f, "transport: {s}"),
+        }
+    }
+}
+
+impl core::error::Error for DecryptAuthError {}
+
+impl From<PcscError> for DecryptAuthError {
+    fn from(e: PcscError) -> Self {
+        Self::Pcsc(e)
+    }
+}
+
+impl From<ReaderPickError> for DecryptAuthError {
+    fn from(e: ReaderPickError) -> Self {
+        Self::ReaderPick(e)
+    }
+}
+
+fn auth_to_decrypt<E: fmt::Display>(e: AuthError<E>) -> DecryptAuthError {
+    match e {
+        AuthError::Transport(t) => DecryptAuthError::Transport(format!("{t}")),
+        AuthError::Outcome(o) => DecryptAuthError::Transport(format!("{o}")),
+        AuthError::RetryFloor(refusal) => DecryptAuthError::RetryFloor(refusal),
+        AuthError::PinLength(refusal) => DecryptAuthError::Transport(format!("{refusal}")),
+        AuthError::Pin2ChangeRequired => {
+            refineid_dev_errors::report!(
+                Cli,
+                "unexpected Pin2ChangeRequired during auth decrypt",
+                "pin2_change_required"
+            );
+            DecryptAuthError::Transport(
+                "internal: unexpected PIN 2 verification precondition during authentication decrypt"
+                    .to_owned(),
+            )
+        }
+        AuthError::UnsupportedSlot { scheme, slot } => {
+            DecryptAuthError::Transport(format!("{slot:?} is not supported under {scheme:?}"))
+        }
+        AuthError::Command(detail) => {
+            DecryptAuthError::Transport(format!("auth command: {detail}"))
+        }
+    }
+}
+
+/// The serial of the card in the reader, as EF.TokenInfo names it.
+fn token_serial<T: CardTransport>(
+    transport: &mut T,
+) -> Result<Option<ChipSerial>, DecryptAuthError> {
+    let token = transport
+        .read_token_info()
+        .map_err(|error| DecryptAuthError::Transport(format!("{error}")))?;
+    Ok(token.serial_number_hex().cloned())
+}
+
+/// SELECT the PKCS#15 application, resolve the card numbering, and refuse when
+/// PIN1 is at the retry floor.
+fn pin1_gate<T: CardTransport>(transport: &mut T) -> Result<PinReferenceScheme, DecryptAuthError> {
+    transport
+        .select_pkcs15_application()
+        .map_err(|e| DecryptAuthError::Pkcs15Select(format!("{e}")))?;
+    let numbering = transport
+        .resolve_pin_reference_scheme()
+        .map_err(auth_to_decrypt)?;
+    let status = transport
+        .pin_status_with_scheme(numbering, PinSlot::Pin1)
+        .map_err(auth_to_decrypt)?;
+    check_retry_floor_with_scheme(FlooredCredential::Pin1, status, numbering)
+        .map_err(DecryptAuthError::RetryFloor)?;
+    Ok(numbering)
+}
+
+/// Decrypt `options.input` against the first reader with a card.
+///
+/// The PIN1 counter is checked in a read-only session first; only
+/// then is the PIN obtained, outside any held transaction, and the
+/// VERIFY -> decipher span runs inside one transactional `run_pin_sequence`
+/// that resets the card on exit and checks the counter again.
+///
+/// # Errors
+/// PC/SC enumeration / connect failure, PIN entry / policy / verify
+/// failure, MSE / DECIPHER SW failure, ciphertext-length
+/// mismatch, or I/O failure on input or output.
+pub(crate) fn decrypt_auth_first<B>(
+    backend: B,
+    mut options: DecryptAuthOptions,
+) -> Result<DecryptReport, DecryptAuthError>
+where
+    B: CardOpsBackend<Error = PcscError>,
+{
+    let reader_id =
+        backend.pick_single_reader(options.reader_filter.clone().map(ReaderFilter::new))?;
+
+    let ct_bytes = std::fs::read(&options.input).map_err(|source| DecryptAuthError::InputRead {
+        path: options.input.clone(),
+        source,
+    })?;
+    let ciphertext_len = ct_bytes.len();
+    let cryptogram = RsaCryptogram::from_bytes(ct_bytes)
+        .map_err(|_| DecryptAuthError::WrongCiphertextLength(ciphertext_len))?;
+
+    // The prompt is the one moment the card is out of the flow's hands,
+    // so the card that answers VERIFY must be the card that was checked.
+    let bound = {
+        let mut probe = backend.open_exclusive(&reader_id, ReaderAccessCap::Read)?;
+        let _numbering = pin1_gate(&mut probe)?;
+        token_serial(&mut probe)?
+    };
+    let raw_pin = options.pin.obtain().map_err(DecryptAuthError::PinEntry)?;
+    let pin1 = Pin1::reconstruct(raw_pin).map_err(DecryptAuthError::PinPolicy)?;
+
+    let plaintext = backend.run_pin_sequence(&reader_id, |transport| {
+        let numbering = pin1_gate(transport)?;
+        if token_serial(transport)? != bound {
+            return Err(DecryptAuthError::CardChanged);
+        }
+        let outcome = transport
+            .verify_pin1_with_scheme(numbering, pin1)
+            .map_err(auth_to_decrypt)?;
+        match outcome {
+            VerifyOutcome::Ok => {}
+            rejected @ (VerifyOutcome::WrongPin { .. }
+            | VerifyOutcome::Locked
+            | VerifyOutcome::Other(_)) => return Err(DecryptAuthError::PinRejected(rejected)),
+        }
+
+        let scheme = SignScheme::from(numbering);
+        transport
+            .decipher_rsa(scheme, KeyRef::Auth, DecipherAlgRef::RSA_PKCS1, &cryptogram)
+            .map_err(|e| match e {
+                SignError::Transport(t) => DecryptAuthError::Transport(format!("{t}")),
+                SignError::Outcome(o) => DecryptAuthError::Transport(format!("{o}")),
+                SignError::Command(c) => DecryptAuthError::Transport(format!("{c}")),
+                SignError::Status(stage, sw) => DecryptAuthError::DecryptSw {
+                    stage,
+                    sw: sw.as_u16(),
+                },
+                SignError::UnexpectedSignatureLength { got, expected } => {
+                    DecryptAuthError::Transport(format!(
+                        "unexpected output length: got {got} bytes, expected {expected}"
+                    ))
+                }
+                SignError::UnsupportedKey { scheme, key } => {
+                    DecryptAuthError::Transport(format!("{key:?} not supported under {scheme:?}"))
+                }
+            })
+    })??;
+
+    let plaintext_len = plaintext.as_bytes().len();
+    write_plaintext_secure(&options.output, plaintext.as_bytes()).map_err(|source| {
+        DecryptAuthError::PlaintextWrite {
+            path: options.output.clone(),
+            source,
+        }
+    })?;
+
+    Ok(DecryptReport {
+        reader: reader_id.as_str().to_owned(),
+        ciphertext_len,
+        plaintext_len,
+        plaintext_path: options.output,
+    })
+}
+
+impl fmt::Display for DecryptReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "reader: {}", self.reader)?;
+        writeln!(
+            f,
+            "ciphertext: {} bytes (RSA-3072 modulus)",
+            self.ciphertext_len
+        )?;
+        writeln!(
+            f,
+            "plaintext: {} ({} bytes, PKCS#1 v1.5 unpadded)",
+            self.plaintext_path.display(),
+            self.plaintext_len
+        )?;
+        Ok(())
+    }
+}
+
+/// File permissions for decrypted plaintext output: owner read/write only (0600).
+#[cfg(unix)]
+const FILE_MODE: u32 = 0o600;
+
+/// Atomically and securely writes decrypted plaintext to `path`.
+///
+/// Ensures owner-only permissions (0600 on Unix), refuses writing to symlinks,
+/// and uses a private temporary file with atomic rename to eliminate truncation
+/// races and prevent symlink traversal.
+fn write_plaintext_secure(path: &Path, plaintext: &[u8]) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("refusing to write to symlink: {}", path.display()),
+        ));
+    }
+
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid output file path",
+        ));
+    };
+
+    let nonce = getrandom::u64().unwrap_or(0);
+    let temporary =
+        path.with_file_name(format!(".{file_name}.tmp.{}.{nonce:x}", std::process::id()));
+
+    let written = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(FILE_MODE);
+
+        let mut file = options.open(&temporary)?;
+        file.write_all(plaintext)?;
+        file.sync_all()?;
+
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing to write to symlink: {}", path.display()),
+            ));
+        }
+
+        std::fs::rename(&temporary, path)
+    })();
+
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::{TestResult, check_true};
+    use refineid_apdu::status_word::{PinRetries, StatusWord};
+    use refineid_auth::credentials::CredentialRole;
+
+    fn pin_retries(n: u8) -> Result<PinRetries, Box<dyn core::error::Error>> {
+        PinRetries::from_nibble(n).ok_or_else(|| "bad nibble".into())
+    }
+
+    #[test]
+    fn pin_rejected_display_covers_each_outcome() -> TestResult {
+        check_true(
+            DecryptAuthError::PinRejected(VerifyOutcome::WrongPin {
+                retries_left: pin_retries(3)?,
+            })
+            .to_string()
+            .contains("Basic PIN 1 rejected (wrong PIN"),
+            "wrong pin",
+        )?;
+        check_true(
+            DecryptAuthError::PinRejected(VerifyOutcome::Locked)
+                .to_string()
+                .contains("Basic PIN 1 is blocked"),
+            "locked",
+        )?;
+        const UNEXPECTED_SW: u16 = 0x6F00;
+        let expected_other_sw = format!("unexpected SW={UNEXPECTED_SW:#06X}");
+        check_true(
+            DecryptAuthError::PinRejected(VerifyOutcome::Other(StatusWord::from_u16(
+                UNEXPECTED_SW,
+            )))
+            .to_string()
+            .contains(&expected_other_sw),
+            "other sw",
+        )?;
+        check_true(
+            DecryptAuthError::PinRejected(VerifyOutcome::Ok)
+                .to_string()
+                .contains("internal"),
+            "ok guard",
+        )
+    }
+
+    #[test]
+    fn wrong_ciphertext_length_names_the_expected_size() -> TestResult {
+        let s = DecryptAuthError::WrongCiphertextLength(385).to_string();
+        check_true(s.contains("385 bytes"), "actual length")?;
+        check_true(
+            s.contains(&RSA_3072_MODULUS_BYTES.to_string()),
+            "expected length",
+        )
+    }
+
+    #[test]
+    fn stage_and_transport_error_display() -> TestResult {
+        check_true(
+            DecryptAuthError::PinPolicy(CredentialInputError::NonDigit {
+                role: CredentialRole::Pin1,
+            })
+            .to_string()
+            .contains("Basic PIN 1 rejected locally"),
+            "pin policy",
+        )?;
+        check_true(
+            DecryptAuthError::Pkcs15Select("6A82".to_owned())
+                .to_string()
+                .contains("SELECT PKCS#15 app: 6A82"),
+            "pkcs15 select",
+        )?;
+        check_true(
+            DecryptAuthError::DecryptSw {
+                stage: "PSO:DECIPHER",
+                sw: 0x6982,
+            }
+            .to_string()
+            .contains("decrypt failed at PSO:DECIPHER: SW=0x6982"),
+            "decrypt sw",
+        )?;
+        check_true(
+            DecryptAuthError::Transport("reader vanished".to_owned())
+                .to_string()
+                .contains("transport: reader vanished"),
+            "transport",
+        )?;
+        check_true(
+            DecryptAuthError::ReaderPick(ReaderPickError::NoReaders)
+                .to_string()
+                .contains("readers"),
+            "reader pick passthrough",
+        )?;
+        check_true(
+            DecryptAuthError::Pcsc(PcscError::Transport("short response".to_owned()))
+                .to_string()
+                .starts_with("PC/SC: "),
+            "pcsc prefix",
+        )
+    }
+
+    #[test]
+    fn io_error_display_includes_path_and_source() -> TestResult {
+        let read = DecryptAuthError::InputRead {
+            path: PathBuf::from("/tmp/ct.bin"),
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        };
+        check_true(
+            read.to_string().contains("read ciphertext /tmp/ct.bin"),
+            "read path",
+        )?;
+        check_true(read.to_string().contains("denied"), "read source")?;
+
+        let write = DecryptAuthError::PlaintextWrite {
+            path: PathBuf::from("/tmp/pt.bin"),
+            source: std::io::Error::other("disk full"),
+        };
+        check_true(
+            write.to_string().contains("write plaintext /tmp/pt.bin"),
+            "write path",
+        )?;
+        check_true(write.to_string().contains("disk full"), "write source")
+    }
+
+    #[test]
+    fn report_display_lists_reader_and_lengths() -> TestResult {
+        let report = DecryptReport {
+            reader: "ACR39U".to_owned(),
+            ciphertext_len: 384,
+            plaintext_len: 32,
+            plaintext_path: PathBuf::from("/tmp/pt.bin"),
+        };
+        let s = report.to_string();
+        check_true(s.contains("reader: ACR39U"), "reader")?;
+        check_true(
+            s.contains("ciphertext: 384 bytes (RSA-3072 modulus)"),
+            "ct line",
+        )?;
+        check_true(
+            s.contains("plaintext: /tmp/pt.bin (32 bytes, PKCS#1 v1.5 unpadded)"),
+            "pt line",
+        )
+    }
+
+    use crate::pin_source::test_support::{counting_source, prompts};
+    use crate::test_card::{SyntheticBackend, SyntheticCard, TRIES_BELOW_FLOOR, TRIES_SERVED};
+    use crate::test_util::{TempDir, check};
+
+    const CIPHERTEXT_FILL: u8 = b'C';
+
+    fn decrypt_on(
+        backend: SyntheticBackend,
+    ) -> Result<(Result<DecryptReport, DecryptAuthError>, usize), Box<dyn core::error::Error>> {
+        let dir = TempDir::new("decrypt-pin-late")?;
+        let input = dir.write("ciphertext.bin", &[CIPHERTEXT_FILL; RSA_3072_MODULUS_BYTES])?;
+        let (pin, asked) = counting_source();
+        let options = DecryptAuthOptions {
+            input,
+            output: dir.path().join("plaintext.bin"),
+            pin,
+            reader_filter: None,
+        };
+        let result = decrypt_auth_first(backend, options);
+        Ok((result, prompts(&asked)))
+    }
+
+    #[test]
+    fn no_reader_fails_before_the_pin_is_asked() -> TestResult {
+        let backend = SyntheticBackend {
+            readers: Vec::new(),
+            card: SyntheticCard::with_tries(TRIES_SERVED)?,
+        };
+        let (result, asked) = decrypt_on(backend)?;
+        check_true(
+            matches!(
+                result,
+                Err(DecryptAuthError::ReaderPick(ReaderPickError::NoReaders))
+            ),
+            "no readers",
+        )?;
+        check(&asked, &0, "prompts")
+    }
+
+    #[test]
+    fn no_card_fails_before_the_pin_is_asked() -> TestResult {
+        let backend = SyntheticBackend::one_reader(false, SyntheticCard::with_tries(TRIES_SERVED)?);
+        let (result, asked) = decrypt_on(backend)?;
+        check_true(
+            matches!(
+                result,
+                Err(DecryptAuthError::ReaderPick(ReaderPickError::NoCardPresent))
+            ),
+            "no card",
+        )?;
+        check(&asked, &0, "prompts")
+    }
+
+    #[test]
+    fn retry_floor_refuses_before_the_pin_is_asked() -> TestResult {
+        let backend =
+            SyntheticBackend::one_reader(true, SyntheticCard::with_tries(TRIES_BELOW_FLOOR)?);
+        let (result, asked) = decrypt_on(backend)?;
+        check_true(
+            matches!(result, Err(DecryptAuthError::RetryFloor(_))),
+            "retry floor",
+        )?;
+        check(&asked, &0, "prompts")
+    }
+
+    #[test]
+    fn a_served_card_asks_for_the_pin_once() -> TestResult {
+        let backend = SyntheticBackend::one_reader(true, SyntheticCard::with_tries(TRIES_SERVED)?);
+        let (result, asked) = decrypt_on(backend)?;
+        check_true(result.is_ok(), "decrypted")?;
+        check(&asked, &1, "prompts")
+    }
+
+    #[test]
+    fn an_ended_prompt_carries_its_exit_status() -> TestResult {
+        let dir = TempDir::new("decrypt-pin-ended")?;
+        let input = dir.write("ciphertext.bin", &[CIPHERTEXT_FILL; RSA_3072_MODULUS_BYTES])?;
+        let ended = PinEntryError {
+            status: crate::exit_status::ExitStatus::RuntimeFailure,
+        };
+        let options = DecryptAuthOptions {
+            input,
+            output: dir.path().join("plaintext.bin"),
+            pin: PinSource::Ask(Box::new(move || Err(ended))),
+            reader_filter: None,
+        };
+        let backend = SyntheticBackend::one_reader(true, SyntheticCard::with_tries(TRIES_SERVED)?);
+        check_true(
+            matches!(
+                decrypt_auth_first(backend, options),
+                Err(DecryptAuthError::PinEntry(e)) if e == ended
+            ),
+            "ended prompt",
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plaintext_write_creates_file_with_0600_mode() -> TestResult {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = TempDir::new("decrypt-mode")?;
+        let out = dir.path().join("plaintext.bin");
+        write_plaintext_secure(&out, b"top-secret-plaintext")?;
+
+        let metadata = std::fs::metadata(&out)?;
+        let mode = metadata.permissions().mode() & 0o777;
+        check(&mode, &0o600, "file mode 0600")?;
+
+        let content = std::fs::read(&out)?;
+        check_true(content == b"top-secret-plaintext", "file content matches")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plaintext_write_refuses_symlink() -> TestResult {
+        let dir = TempDir::new("decrypt-symlink")?;
+        let target = dir.write("target.txt", b"original target content")?;
+        let symlink_path = dir.path().join("symlink_out.bin");
+        std::os::unix::fs::symlink(&target, &symlink_path)?;
+
+        let res = write_plaintext_secure(&symlink_path, b"unauthorized overwrite");
+        check_true(res.is_err(), "symlink write rejected")?;
+
+        let content = std::fs::read(&target)?;
+        check_true(
+            content == b"original target content",
+            "target content unaltered",
+        )
+    }
+}

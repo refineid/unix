@@ -1,0 +1,8 @@
+{
+  "policies": {
+    "SecurityDevices": {
+      "FINEID": "@MODULE@",
+      "FINEID (snap)": "/var/snap/firefox/common/refineid/librefineid_pkcs11.so"
+    }
+  }
+}

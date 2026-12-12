@@ -1,0 +1,58 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! `refineid` -- main CLI entry point.
+//!
+//! Subcommands fall into four groups:
+//!
+//! - **Card readout** (no PIN required): bare `refineid card`
+//!   walks every FINEID-responding reader and produces a full
+//!   per-card report (identity, cert chain with revocation,
+//!   PIN counters, optionally the eMRTD layer when a CAN is
+//!   supplied). `card pubkey` and `card emrtd` are the
+//!   read-only sibling tools for SSH-format pubkey extraction
+//!   and eMRTD file dumps.
+//! - **PIN-gated crypto**: `card sign-auth`,
+//!   `card sign-qualified`, `card decrypt-auth`.
+//! - **PIN management** (rotate / unblock / first-time
+//!   activation): `pin activate [1|2]`, `pin change 1|2`,
+//!   `pin unblock 1|2`.
+//! - **Offline tools** (no card / no network): `verify`,
+//!   `cert show`, `cert chain`.
+//!
+//! `refineid` lists the commands, `refineid <command> help` shows
+//! one command's options, and refineid(1) carries the detail.
+//!
+//! All of the work lives in the library:
+//! [`refineid_client::cli::read_command_line`] parses argv into
+//! a typed [`refineid_client::cli::Invocation`], and
+//! `Invocation::run` dispatches to the appropriate handler. This file is just the
+//! entry point.
+
+#![forbid(unsafe_code)]
+// CLI-output lint carve-outs for the bin target. Same shape and
+// rationale as `refineid-client/src/lib.rs` (CLI is the primary
+// output surface; the structured-event system covers observations
+// per `doc/observability.md`).
+
+use std::process::ExitCode;
+
+use refineid_client::events::{SinkAlreadySet, StderrSink, set_global_sink};
+
+fn main() -> ExitCode {
+    // Install the structured-event sink before any code can emit
+    // an event. Per Rule E17 (no call home in the personal
+    // profile), only the stderr sink is enabled by default;
+    // future deployment profiles add OS-managed / forensic sinks
+    // via `--log-sink=` flags. SinkAlreadySet cannot occur here
+    // because main() is the only call site; the Result is
+    // bound with an explicit type and discarded.
+    let _install_result: Result<(), SinkAlreadySet> = set_global_sink(Box::new(StderrSink::new()));
+
+    let code = match refineid_client::cli::read_command_line() {
+        Ok(invocation) => invocation.run(),
+        Err(exit) => exit,
+    };
+    refineid_dev_errors::flush!();
+    code
+}

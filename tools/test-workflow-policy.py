@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+"""Validate GitHub Actions workflow security and policy invariants.
+
+Usage:
+  python3 tools/test-workflow-policy.py
+"""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+HEX_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+USES_RE = re.compile(r"^\s*(?:-\s*)?uses:\s*([^\s#]+)")
+BUILD_PATTERNS = (
+    "cargo build",
+    "cargo check",
+    "cargo test",
+    "cargo clippy",
+    "nix build",
+    "nix flake",
+    "nix develop",
+    "script/package-deb.sh",
+    "script/package-freebsd.sh",
+    "tools/update-core.sh",
+)
+
+
+def split_jobs(source: str) -> dict[str, str]:
+    """Split top-level `jobs:` block into `{job_name: job_text}`."""
+    lines = source.splitlines()
+    jobs_idx = next((i for i, line in enumerate(lines) if line == "jobs:"), None)
+    if jobs_idx is None:
+        return {}
+    jobs: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in lines[jobs_idx + 1 :]:
+        if line and not line.startswith(" ") and not line.startswith("#"):
+            break
+        if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):
+            current = line.strip().rstrip(":")
+            jobs[current] = [line]
+        elif current is not None:
+            jobs[current].append(line)
+    return {name: "\n".join(body) for name, body in jobs.items()}
+
+
+class WorkflowPolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflows = {
+            path.name: path.read_text(encoding="utf-8")
+            for path in sorted(WORKFLOWS_DIR.glob("*.yml"))
+        }
+
+    def test_workflows_exist(self) -> None:
+        self.assertGreater(len(self.workflows), 0)
+
+    def test_all_external_actions_are_sha_pinned(self) -> None:
+        for name, text in self.workflows.items():
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                match = USES_RE.match(line)
+                if not match:
+                    continue
+                target = match.group(1)
+                if target.startswith("./"):
+                    continue
+                with self.subTest(workflow=name, line=line_no, uses=target):
+                    self.assertIn("@", target)
+                    ref = target.rsplit("@", 1)[1]
+                    self.assertRegex(
+                        ref,
+                        HEX_SHA_RE,
+                        f"{name}:{line_no} action is not pinned to a 40-char commit SHA: {target}",
+                    )
+
+    def test_no_curl_pipe_shell_or_blind_force_push(self) -> None:
+        for name, text in self.workflows.items():
+            with self.subTest(workflow=name):
+                self.assertNotRegex(
+                    text,
+                    r"curl\b[^\n]*\|\s*sh\b",
+                    f"{name} must not pipe curl directly into sh",
+                )
+                self.assertNotRegex(
+                    text,
+                    r"git\s+push\s+--force(\s|$)",
+                    f"{name} must not run blind git push --force",
+                )
+
+    def test_build_jobs_never_hold_write_permissions_and_drop_credentials(self) -> None:
+        for name, text in self.workflows.items():
+            for job_name, job_text in split_jobs(text).items():
+                non_comment = "\n".join(
+                    line for line in job_text.splitlines() if not line.lstrip().startswith("#")
+                )
+                if not any(pat in non_comment for pat in BUILD_PATTERNS):
+                    continue
+                with self.subTest(workflow=name, job=job_name):
+                    self.assertNotRegex(
+                        non_comment,
+                        r"\b(contents|pull-requests):\s*write\b",
+                        f"{name}:{job_name} runs build code and must not hold write permissions",
+                    )
+                    if "actions/checkout@" in non_comment:
+                        self.assertIn(
+                            "persist-credentials: false",
+                            non_comment,
+                            f"{name}:{job_name} must disable persist-credentials on checkout",
+                        )
+                        self.assertIn(
+                            "submodules: true",
+                            non_comment,
+                            f"{name}:{job_name} must check out the core submodule",
+                        )
+
+    def test_track_core_and_flake_update_isolate_writes_from_builds(self) -> None:
+        for name in ("track-core-main.yml", "flake-update.yml"):
+            text = self.workflows[name]
+            with self.subTest(workflow=name):
+                self.assertIn("permissions: {}", text)
+                jobs = split_jobs(text)
+                self.assertIn("check", jobs)
+                self.assertGreaterEqual(len(jobs), 2)
+
+    def test_repository_hygiene_remains_in_local_source_gate(self) -> None:
+        source_checks = (ROOT / "tools" / "run-source-checks.sh").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("tools/verify-hygiene.sh", source_checks)
+        self.assertIn("tools/test-workflow-policy.py", source_checks)
+
+
+if __name__ == "__main__":
+    unittest.main()

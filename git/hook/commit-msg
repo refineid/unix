@@ -1,0 +1,17 @@
+#!/bin/sh
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+# Keep this script 100% POSIX sh compatible.
+#
+# Mandatory commit-message gate (git config core.hooksPath git/hook).
+# A commit message is a subject and a body. Trailers and AI attribution
+# lines are refused. Bypassing this hook (--no-verify) is prohibited.
+
+msg="$1"
+if grep -qiE '^(Co-authored-by|Signed-off-by|Reviewed-by|Acked-by|Tested-by|Reported-by):' "$msg" \
+    || grep -qi 'Generated with \[Claude Code\]' "$msg"; then
+    echo "commit-msg: commit trailers are forbidden (AGENTS.md)." >&2
+    echo "No Co-authored-by for Claude, Cursor, Copilot or any AI." >&2
+    echo "Subject and body only; disable the tool's trailer injection." >&2
+    exit 1
+fi

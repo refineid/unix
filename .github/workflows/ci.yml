@@ -1,0 +1,32 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+name: ci
+
+# Runs daily and by hand only: the mandatory local hooks already gate a push,
+# and the clean runners and a cold store are what they do not prove.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 5 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  nix-build:
+    name: Nix build (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+      # --fallback builds a store path from source when cache.nixos.org cannot
+      # deliver it, so a failed substitution falls back to a local build.
+      - run: nix flake check --no-update-lock-file --fallback -L
+      - run: nix build --no-update-lock-file --no-link --fallback -L

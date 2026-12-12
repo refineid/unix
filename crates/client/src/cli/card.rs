@@ -1,0 +1,328 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! `card` (unified readout) typed arguments.
+
+use std::path::PathBuf;
+
+use refineid_pace::Can;
+
+use super::{ArgParseError, argv::RemainingArgv, verb::VerbTag};
+
+/// What `refineid card help`
+/// prints. The man page refineid(1) carries the same facts.
+pub const HELP: &str = "\
+usage: refineid card [--offline] [--reader SUBSTR] [--no-can]
+                     [--crl-file PATH] [--save-cert DIR] [--remote]
+
+Per-card readout: certificates, chain walk and revocation, PIN retry
+counters, and with the CAN the eMRTD section. With no card in a reader,
+reads the card through the paired phone.
+  --offline        skip every network fetch
+  --reader S       narrow to readers whose name contains S
+  --no-can         skip the eMRTD section (no prompt)
+  --crl-file P     use a pre-fetched CRL instead of HTTP fetch
+  --save-cert DIR  write each slot's DER to DIR
+  --remote         read the card through the paired phone only
+Without --no-can on a terminal, prompts for the CAN (empty = skip).
+";
+
+/// Parsed `card [--offline] [--reader SUBSTR] [--no-can]
+/// [--crl-file PATH] [--save-cert DIR]` arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardArgs {
+    /// Optional reader-name substring (`--reader SUBSTR`).
+    /// Tier 0 `String`; presentational input to `ReaderFilter`.
+    pub reader_filter: Option<String>,
+    /// When `true`, suppress every network fetch (CRL + OCSP +
+    /// AIA caIssuers). Set by `--offline`.
+    pub offline: bool,
+    /// Skip the eMRTD section without prompting for the CAN
+    /// (`--no-can`).
+    pub no_can: bool,
+    /// Pre-fetched CRL file (`--crl-file PATH`); replaces the
+    /// CRL fetch step.
+    pub crl_file: Option<PathBuf>,
+    /// Directory to dump each slot's cert DER to
+    /// (`--save-cert DIR`).
+    pub save_cert_dir: Option<PathBuf>,
+    /// Force checking paired remote card reader (`--remote`).
+    pub remote: bool,
+}
+
+/// The holder line for a card a phone serves: the holder name the phone
+/// sent, followed by the organization its certificates' subject names,
+/// as an organization card's does.
+fn remote_holder_line(holder_name: String, certificates: &[Vec<u8>]) -> String {
+    let organization = certificates.iter().find_map(|der| {
+        refineid_cms::x509::OwnedCert::from_der(der)
+            .ok()?
+            .view()
+            .subject
+            .organization_name()
+    });
+    refineid_cms::identity::holder_line(holder_name, organization.as_ref())
+}
+
+impl CardArgs {
+    /// Execute the bare `card` (unified per-card readout) verb.
+    /// `verbose` adds the connection step of a paired-phone readout.
+    #[must_use]
+    pub fn run(self, verbose: bool) -> std::process::ExitCode {
+        let Self {
+            reader_filter,
+            offline,
+            no_can,
+            crl_file,
+            save_cert_dir,
+            remote,
+        } = self;
+
+        if remote {
+            return Self::run_remote_card_check(verbose);
+        }
+
+        // The CAN comes only from the no-echo terminal prompt;
+        // `--no-can` or a non-terminal stdin skips the eMRTD section.
+        let can: Option<Can> = if no_can {
+            None
+        } else {
+            super::util::prompt_can_if_tty()
+        };
+        let backend = refineid_pcsc::PcscBackend;
+        let options = crate::card_check::CardCheckOptions {
+            reader_filter,
+            offline,
+            can: can.as_ref(),
+            crl_file,
+            save_cert_dir,
+            now: None,
+        };
+        match crate::card_check::check_all(backend, &options) {
+            Ok(reports) if reports.is_empty() => {
+                if let Some(exit) = Self::try_remote_card_check(verbose) {
+                    return exit;
+                }
+                eprintln!("no FINEID card present in any connected reader");
+                crate::exit_status::ExitStatus::NoCardPresent.into()
+            }
+            Ok(reports) => {
+                for (i, r) in reports.iter().enumerate() {
+                    if i > 0 {
+                        println!();
+                    }
+                    print!("{r}");
+                }
+                crate::exit_status::ExitStatus::Ok.into()
+            }
+            Err(crate::card_check::CardCheckError::ReaderPick(pe)) => {
+                if let Some(exit) = Self::try_remote_card_check(verbose) {
+                    return exit;
+                }
+                super::util::reader_pick_exit("card", &pe)
+            }
+            Err(e) => {
+                eprintln!("card: {e}");
+                crate::exit_status::ExitStatus::RuntimeFailure.into()
+            }
+        }
+    }
+
+    fn try_remote_card_check(verbose: bool) -> Option<std::process::ExitCode> {
+        let mut reader = refineid_rapp_core::remote::RemoteReader::open_local().ok()?;
+        let pair = reader.phone()?;
+        Some(Self::run_remote_card_check_with_pair(
+            &mut reader,
+            &pair,
+            verbose,
+        ))
+    }
+
+    fn run_remote_card_check(verbose: bool) -> std::process::ExitCode {
+        use crate::exit_status::ExitStatus;
+        let Ok(mut reader) = refineid_rapp_core::remote::RemoteReader::open_local() else {
+            eprintln!("cannot open the paired-phone store.");
+            return ExitStatus::RuntimeFailure.into();
+        };
+        let Some(pair) = reader.phone() else {
+            eprintln!("no phone paired. Run `refineid phone pair` first.");
+            return ExitStatus::RuntimeFailure.into();
+        };
+        Self::run_remote_card_check_with_pair(&mut reader, &pair, verbose)
+    }
+
+    fn run_remote_card_check_with_pair(
+        reader: &mut refineid_rapp_core::remote::RemoteReader,
+        pair: &refineid_rapp_core::remote::PairSummary,
+        verbose: bool,
+    ) -> std::process::ExitCode {
+        use refineid_rapp_core::operations::{CardOperation, CardOperationResult};
+        let dev_name = &pair.peer_display_name;
+        let platform = &pair.peer_platform;
+        if verbose {
+            println!("Connecting to paired remote reader: {dev_name} ({platform})");
+        }
+
+        // One search and one session serve both reads: a phone not in
+        // sight costs one discovery bound, not two.
+        let (identity_res, inspect_res) =
+            match reader.open_session(Some(pair.pair_id), super::card_pair::DISCOVERY_TIMEOUT) {
+                Ok(mut session) => {
+                    let identity = reader.execute_on(&mut session, &CardOperation::ReadIdentity);
+                    let inspect = reader.execute_on(&mut session, &CardOperation::InspectCard);
+                    reader.close_session(session);
+                    (identity, inspect)
+                }
+                Err(error) => (Err(error.clone()), Err(error)),
+            };
+
+        println!("Remote FINEID Card (via {dev_name} - {platform})");
+        println!("  Pair ID:      {}", pair.pair_id_hex());
+
+        match identity_res {
+            Ok(CardOperationResult::Identity(identity)) => {
+                println!(
+                    "  Card Holder:  {}",
+                    remote_holder_line(identity.holder_name.clone(), &identity.certificates)
+                );
+                println!("  Card ID:      {}", identity.card_id);
+                println!(
+                    "  Valid:        {} to {}",
+                    identity.issuance_date, identity.expiration_date
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                println!("  Identity:     (Read error: {e})");
+            }
+        }
+
+        match inspect_res {
+            // RAPP v26.11.8 section 9.1: the inspection carries the answer
+            // to reset, or its historical bytes; PIN state stays on the phone.
+            Ok(CardOperationResult::Inspection(insp)) if insp.answer_to_reset.is_empty() => {
+                println!("  ATR:          (not exposed by the phone)");
+            }
+            Ok(CardOperationResult::Inspection(insp)) => {
+                println!("  ATR:          {}", hex::encode(&insp.answer_to_reset));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                eprintln!("card: the phone did not answer the inspection: {e}");
+                return crate::exit_status::ExitStatus::RuntimeFailure.into();
+            }
+        }
+        crate::exit_status::ExitStatus::Ok.into()
+    }
+
+    /// Parse the post-subcommand argv slice.
+    ///
+    /// # Errors
+    /// [`ArgParseError`] for any shape violation, including:
+    ///
+    /// - a missing flag value or an unknown argument.
+    pub fn parse(argv: RemainingArgv) -> Result<Self, ArgParseError> {
+        let mut reader_filter: Option<String> = None;
+        let mut offline = false;
+        let mut no_can = false;
+        let mut crl_file: Option<PathBuf> = None;
+        let mut save_cert_dir: Option<PathBuf> = None;
+        let mut remote = false;
+        let tokens = argv.into_vec();
+        let mut iter = tokens.iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--reader" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd: VerbTag::CardCheck,
+                        flag: "--reader",
+                    })?;
+                    reader_filter = Some(value.clone());
+                }
+                "--offline" => offline = true,
+                "--no-can" => no_can = true,
+                "--crl-file" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd: VerbTag::CardCheck,
+                        flag: "--crl-file",
+                    })?;
+                    crl_file = Some(PathBuf::from(value));
+                }
+                "--save-cert" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd: VerbTag::CardCheck,
+                        flag: "--save-cert",
+                    })?;
+                    save_cert_dir = Some(PathBuf::from(value));
+                }
+                "--remote" => remote = true,
+                other => {
+                    return Err(ArgParseError::Unexpected {
+                        cmd: VerbTag::CardCheck,
+                        got: other.to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(Self {
+            reader_filter,
+            offline,
+            no_can,
+            crl_file,
+            save_cert_dir,
+            remote,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::argv::fixtures::remaining_argv as argv;
+    use crate::test_util::{TestResult, check, check_true};
+
+    #[test]
+    fn defaults() -> TestResult {
+        let a = CardArgs::parse(argv(&[]))?;
+        check_true(!a.offline, "offline=false")?;
+        check_true(a.reader_filter.is_none(), "reader_filter=None")?;
+        check_true(!a.no_can, "no_can=false")?;
+        Ok(())
+    }
+
+    #[test]
+    fn offline_flag() -> TestResult {
+        let a = CardArgs::parse(argv(&["--offline"]))?;
+        check_true(a.offline, "offline=true")
+    }
+
+    #[test]
+    fn no_can_sets_skip() -> TestResult {
+        let a = CardArgs::parse(argv(&["--no-can"]))?;
+        check_true(a.no_can, "no_can=true")
+    }
+
+    #[test]
+    fn all_paths_parsed() -> TestResult {
+        let a = CardArgs::parse(argv(&[
+            "--reader",
+            "OMNIKEY",
+            "--crl-file",
+            "/c.crl",
+            "--save-cert",
+            "/certs",
+        ]))?;
+        check(
+            &a.reader_filter.as_deref(),
+            &Some("OMNIKEY"),
+            "reader_filter",
+        )?;
+        check(&a.crl_file, &Some(PathBuf::from("/c.crl")), "crl_file")?;
+        check(
+            &a.save_cert_dir,
+            &Some(PathBuf::from("/certs")),
+            "save_cert_dir",
+        )?;
+        Ok(())
+    }
+}

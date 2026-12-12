@@ -1,0 +1,46 @@
+name: refineid
+version: "@VERSION@"
+origin: security/refineid
+comment: "FINEID and Estonian eID middleware for smart cards"
+desc: <<EOD
+RefineID is an open-source smart-card middleware for Finnish FINEID and
+Estonian eID cards: the refineid command-line tool, the RefineID desktop
+application, and a PKCS#11 module that Firefox, Chromium and p11-kit
+programs use for card login and signing.
+EOD
+maintainer: "petri.koistinen@refineid.fi"
+www: "https://github.com/refineid/unix"
+prefix: "/usr/local"
+categories: [security]
+licenselogic: single
+licenses: [APACHE20]
+messages: [
+  { type: install, message: <<EOD
+Run once as root, or reboot, to start pcscd and load the devd rule that
+enables Bluetooth LE on USB Bluetooth adapters:
+  service pcscd restart
+  service devd restart
+
+Security note (multi-user hosts): pcscd is configured with --disable-polkit
+because FreeBSD has no logind seat. On multi-user systems, any local account
+can reach an inserted card and exhaust its PIN/PUK retry counters; restrict
+the pcscd socket or remove the card when unattended.
+EOD
+  },
+  { type: upgrade, message: <<EOD
+Run once as root, or reboot, to start pcscd and load the devd rule that
+enables Bluetooth LE on USB Bluetooth adapters:
+  service pcscd restart
+  service devd restart
+
+Security note (multi-user hosts): pcscd runs with --disable-polkit on
+FreeBSD; on multi-user systems, restrict the pcscd socket or remove the
+card when unattended so other accounts cannot exhaust PIN/PUK counters.
+EOD
+  },
+  { type: remove, message: <<EOD
+Run once as root, or reboot, to drop the Bluetooth LE devd rule:
+  service devd restart
+EOD
+  }
+]

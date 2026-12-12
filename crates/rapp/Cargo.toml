@@ -1,0 +1,26 @@
+[package]
+name = "refineid-rapp-core"
+description = "Remote Authorization Proxy Protocol (RAPP) v26.11.8 Unix adapter over refineid-rapp-requester."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+refineid-rapp.workspace = true
+refineid-rapp-requester.workspace = true
+refineid-dev-errors.workspace = true
+getrandom.workspace = true
+# geteuid(2), O_NOFOLLOW, and uname(2) for record ownership, symlink-safe writes, and host name.
+rustix = { workspace = true, features = ["fs", "process", "system"] }
+zeroize.workspace = true
+
+# socket(2), bind(2), connect(2), setsockopt(2), poll(2) for the BLE
+# transport's Bluetooth sockets (ble::freebsd::sys).
+[target.'cfg(target_os = "freebsd")'.dependencies]
+libc = "0.2"

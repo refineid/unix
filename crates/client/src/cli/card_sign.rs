@@ -1,0 +1,291 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! `card sign-auth` / `card sign-qualified` typed arguments.
+
+use std::path::PathBuf;
+
+use refineid_pace::Can;
+
+use super::{ArgParseError, argv::RemainingArgv, verb::VerbTag};
+use crate::card_sign::SignSlot;
+
+/// What `refineid card sign-auth help` and `sign-qualified help`
+/// prints. The man page refineid(1) carries the same facts.
+pub const HELP: &str = "\
+usage: refineid card sign-auth | sign-qualified --in PATH --out PATH
+                [--save-cert PATH] [--reader SUBSTR]
+
+Raw signature over a file: sign-auth with PIN1 and the authentication
+key, sign-qualified with PIN2 and the qualified-signature key. The
+signature is verified locally against the on-card certificate.
+Prints nothing on success; -v shows each step.
+  --in P         input file
+  --out P        output file for the raw signature
+  --save-cert P  also write the signing certificate's DER
+  --reader S     narrow to readers whose name contains S
+On the contactless interface, prompts for the CAN.
+";
+
+/// Parsed `card sign-{auth,qualified} --in PATH --out PATH
+/// [--save-cert PATH] [--reader SUBSTR]` arguments.
+///
+/// `slot` is set by the dispatcher at parse time: which
+/// subcommand fired (`sign-auth` vs `sign-qualified`) is the
+/// only signal for the PIN1-gated auth slot vs the PIN2-gated
+/// qualified-signature slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignArgs {
+    /// Which sign slot the operation targets; set by the
+    /// dispatcher at parse time based on which subcommand fired.
+    pub slot: SignSlot,
+    /// Input message file (`--in PATH`); whole-file load, then
+    /// SHA-256 + on-card sign.
+    pub input: PathBuf,
+    /// Output path for the raw RSA-PKCS#1 v1.5 signature bytes
+    /// (`--out PATH`).
+    pub output: PathBuf,
+    /// Optional output path for the on-card cert DER
+    /// (`--save-cert PATH`). When set, pairs the signature with
+    /// the cert it can be verified against.
+    pub save_cert: Option<PathBuf>,
+    /// Optional substring match against reader names
+    /// (`--reader SUBSTR`). Required when more than one card is
+    /// present; the picker errors out rather than guess. Tier 0
+    /// `String`; presentational input to `ReaderFilter::new`.
+    pub reader_filter: Option<String>,
+}
+
+impl SignArgs {
+    /// Execute the `card sign-{auth,qualified}` verb. Silent on
+    /// success; `verbose` prints the step report.
+    #[must_use]
+    pub fn run(self, verbose: bool) -> std::process::ExitCode {
+        let Self {
+            slot,
+            input,
+            output,
+            save_cert,
+            reader_filter,
+        } = self;
+        let (sub, env_var) = match slot {
+            SignSlot::Auth => (VerbTag::CardSignAuth, "REFINEID_PIN1"),
+            SignSlot::Qualified => (VerbTag::CardSignQualified, "REFINEID_PIN2"),
+        };
+        let cmd = sub.label();
+        let backend = refineid_pcsc::PcscBackend;
+        let run_once = |can: Option<Can>| {
+            let options = crate::card_sign::SignOptions {
+                input: input.clone(),
+                output: output.clone(),
+                pin: super::util::pin_source_at_use(
+                    cmd,
+                    env_var,
+                    super::util::sign_pin_prompt(slot),
+                ),
+                save_cert: save_cert.clone(),
+                reader_filter: reader_filter.clone(),
+                can,
+            };
+            match slot {
+                SignSlot::Auth => crate::card_sign::sign_auth_first(backend, options),
+                SignSlot::Qualified => crate::card_sign::sign_qualified_first(backend, options),
+            }
+        };
+        let mut result = run_once(None);
+        // Contactless card and no CAN yet: the card told us
+        // PKCS#15 is sealed behind PACE. Prompt (TTY only) and
+        // retry once. The PIN has not been asked for and nothing
+        // has touched the PIN counter at this point -- the seal is
+        // reported by the very first SELECT, long before VERIFY.
+        if matches!(result, Err(crate::card_sign::SignErrorKind::NeedCan))
+            && let Some(prompted) = super::util::prompt_can_if_tty()
+        {
+            result = run_once(Some(prompted));
+        }
+        match result {
+            Ok(report) => {
+                // Failed local verify is a sign-flow failure; Skipped
+                // (e.g. ECDSA P-384 local verify not yet wired) is
+                // not -- the card-side sign chain still completed.
+                let verified = !report.local_verify.is_failed();
+                super::util::show_outcome(verbose, verified, &report);
+                if !verified {
+                    eprintln!("{cmd}: local verify: {}", report.local_verify);
+                    crate::exit_status::ExitStatus::RuntimeFailure.into()
+                } else {
+                    crate::exit_status::ExitStatus::Ok.into()
+                }
+            }
+            Err(crate::card_sign::SignErrorKind::ReaderPick(pe)) => {
+                super::util::reader_pick_exit(cmd, &pe)
+            }
+            Err(crate::card_sign::SignErrorKind::PinEntry(entry)) => entry.status.into(),
+            Err(e)
+                if matches!(
+                    &e,
+                    crate::card_sign::SignErrorKind::PinRejected { .. }
+                        | crate::card_sign::SignErrorKind::RetryFloor(_)
+                        | crate::card_sign::SignErrorKind::Pin2ChangeRequired
+                        | crate::card_sign::SignErrorKind::PinPolicy { .. }
+                ) =>
+            {
+                refineid_dev_errors::report!(Cli, "signature not made", e);
+                eprintln!("{cmd}: {e}");
+                if matches!(
+                    &e,
+                    crate::card_sign::SignErrorKind::PinRejected {
+                        outcome: refineid_auth::VerifyOutcome::Locked,
+                        ..
+                    }
+                ) {
+                    eprintln!("  -> use the PUK to unblock before retrying");
+                }
+                crate::exit_status::ExitStatus::CardCredentialRejected.into()
+            }
+            Err(e) => {
+                refineid_dev_errors::report!(Cli, "signature not made", e);
+                eprintln!("{cmd}: {e}");
+                crate::exit_status::ExitStatus::RuntimeFailure.into()
+            }
+        }
+    }
+
+    /// Parse the post-subcommand argv slice for the given
+    /// `slot`. The caller (the verb dispatcher) selects the
+    /// slot from which subcommand fired and we carry it into
+    /// the typed [`SignArgs`] so [`Self::run`] needs no extra
+    /// argument.
+    ///
+    /// # Errors
+    /// [`ArgParseError`] for any shape violation, including
+    /// missing required `--in` / `--out`.
+    pub fn parse(slot: SignSlot, argv: RemainingArgv) -> Result<Self, ArgParseError> {
+        let cmd = match slot {
+            SignSlot::Auth => VerbTag::CardSignAuth,
+            SignSlot::Qualified => VerbTag::CardSignQualified,
+        };
+        let mut input: Option<PathBuf> = None;
+        let mut output: Option<PathBuf> = None;
+        let mut save_cert: Option<PathBuf> = None;
+        let mut reader_filter: Option<String> = None;
+        let tokens = argv.into_vec();
+        let mut iter = tokens.iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--in" => {
+                    let value = iter
+                        .next()
+                        .ok_or(ArgParseError::MissingValue { cmd, flag: "--in" })?;
+                    input = Some(PathBuf::from(value));
+                }
+                "--out" => {
+                    let value = iter
+                        .next()
+                        .ok_or(ArgParseError::MissingValue { cmd, flag: "--out" })?;
+                    output = Some(PathBuf::from(value));
+                }
+                "--save-cert" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd,
+                        flag: "--save-cert",
+                    })?;
+                    save_cert = Some(PathBuf::from(value));
+                }
+                "--reader" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd,
+                        flag: "--reader",
+                    })?;
+                    reader_filter = Some(value.clone());
+                }
+                other => {
+                    return Err(ArgParseError::Unexpected {
+                        cmd,
+                        got: other.to_owned(),
+                    });
+                }
+            }
+        }
+        let input = input.ok_or(ArgParseError::Required {
+            cmd,
+            name: "--in PATH",
+        })?;
+        let output = output.ok_or(ArgParseError::Required {
+            cmd,
+            name: "--out PATH",
+        })?;
+        Ok(Self {
+            slot,
+            input,
+            output,
+            save_cert,
+            reader_filter,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::argv::fixtures::remaining_argv as argv;
+    use crate::test_util::{TestResult, check, check_true};
+
+    #[test]
+    fn parses_required_in_and_out() -> TestResult {
+        let a = SignArgs::parse(SignSlot::Auth, argv(&["--in", "/tmp/i", "--out", "/tmp/o"]))?;
+        check(&a.input, &PathBuf::from("/tmp/i"), "input")?;
+        check(&a.output, &PathBuf::from("/tmp/o"), "output")?;
+        check(&a.slot, &SignSlot::Auth, "slot")
+    }
+
+    #[test]
+    fn missing_input_rejected() -> TestResult {
+        let r = SignArgs::parse(SignSlot::Auth, argv(&["--out", "/tmp/o"]));
+        check_true(
+            matches!(r, Err(ArgParseError::Required { name, .. }) if name == "--in PATH"),
+            "Required(--in PATH)",
+        )
+    }
+
+    #[test]
+    fn missing_output_rejected() -> TestResult {
+        let r = SignArgs::parse(SignSlot::Qualified, argv(&["--in", "/tmp/i"]));
+        check_true(
+            matches!(r, Err(ArgParseError::Required { name, .. }) if name == "--out PATH"),
+            "Required(--out PATH)",
+        )
+    }
+
+    #[test]
+    fn save_cert_optional() -> TestResult {
+        let a = SignArgs::parse(
+            SignSlot::Auth,
+            argv(&["--in", "/tmp/i", "--out", "/tmp/o", "--save-cert", "/tmp/c"]),
+        )?;
+        check(&a.save_cert, &Some(PathBuf::from("/tmp/c")), "save_cert")
+    }
+
+    #[test]
+    fn qualified_slot_captured() -> TestResult {
+        let a = SignArgs::parse(
+            SignSlot::Qualified,
+            argv(&["--in", "/tmp/i", "--out", "/tmp/o"]),
+        )?;
+        check(&a.slot, &SignSlot::Qualified, "slot")
+    }
+
+    /// The CAN is never an argument; on contactless `run` prompts
+    /// for it when the card reports the PACE seal.
+    #[test]
+    fn can_is_not_an_argument() -> TestResult {
+        let r = SignArgs::parse(
+            SignSlot::Auth,
+            argv(&["--in", "/tmp/i", "--out", "/tmp/o", "--can", "123456"]),
+        );
+        check_true(
+            matches!(&r, Err(ArgParseError::Unexpected { got, .. }) if got == "--can"),
+            "Unexpected(--can)",
+        )
+    }
+}

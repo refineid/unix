@@ -1,0 +1,89 @@
+#!/bin/sh
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+# Keep this script 100% POSIX sh compatible.
+#
+# Mandatory pre-push gate (git config core.hooksPath git/hook).
+# Runs the full build, test, Clippy, rustdoc, audit, and vet floor before
+# any push. Bypassing this hook (--no-verify) is prohibited.
+
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+expected_ident="Petri Koistinen <petri.koistinen@refineid.fi>"
+github_committer="GitHub <noreply@github.com>"
+
+is_zero_oid() {
+    case "$1" in
+        ''|*[!0]*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+check_commit_identities() {
+    range="$1"
+    bad=$(git log --format='%H|%an <%ae>|%cn <%ce>' "$range" | while IFS='|' read -r sha author committer; do
+        if [ "$author" != "$expected_ident" ]; then
+            printf '%s author=%s\n' "$sha" "$author"
+        elif [ "$committer" != "$expected_ident" ] && [ "$committer" != "$github_committer" ]; then
+            printf '%s committer=%s\n' "$sha" "$committer"
+        fi
+    done)
+    if [ -n "$bad" ]; then
+        echo "pre-push: commits must have Author '$expected_ident' and Committer '$expected_ident' (or GitHub merge)." >&2
+        printf '%s\n' "$bad" >&2
+        exit 1
+    fi
+}
+
+updates=$(mktemp "${TMPDIR:-/tmp}/unix-push-updates.XXXXXX")
+trap 'rm -f "$updates"' EXIT INT TERM
+cat > "$updates"
+
+if [ -s "$updates" ]; then
+    while read -r _local_ref local_sha _remote_ref remote_sha; do
+        if is_zero_oid "$local_sha"; then
+            continue
+        fi
+        if is_zero_oid "$remote_sha"; then
+            base=$(git merge-base "$local_sha" "refs/remotes/${1:-origin}/main" 2>/dev/null || true)
+            if [ -n "$base" ]; then
+                check_commit_identities "$base..$local_sha"
+            else
+                check_commit_identities "$local_sha"
+            fi
+        else
+            check_commit_identities "$remote_sha..$local_sha"
+        fi
+    done < "$updates"
+fi
+
+if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" push "${1:-origin}" < "$updates"; then
+    exit 0
+else
+    status=$?
+    [ "$status" -eq 1 ] || exit "$status"
+fi
+
+head=$(git rev-parse HEAD)
+if [ ! -s "$updates" ]; then
+    "$root/tools/verify-push.sh"
+    exit $?
+fi
+
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    if is_zero_oid "$local_sha"; then
+        continue
+    fi
+    if [ "$local_sha" = "$head" ] && git diff --quiet && git diff --cached --quiet; then
+        "$root/tools/verify-push.sh"
+        continue
+    fi
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/unix-push.XXXXXX")
+    git worktree add --detach --quiet "$tmp" "$local_sha"
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT INT TERM
+    echo "pre-push: verifying $(git rev-parse --short "$local_sha") in a clean worktree"
+    (cd "$tmp" && git submodule update --init --quiet && CARGO_TARGET_DIR="${TMPDIR:-/tmp}/refineid-unix-pushed-commit" "$tmp/tools/verify-push.sh")
+    git worktree remove --force "$tmp"
+    trap 'rm -f "$updates"' EXIT INT TERM
+done < "$updates"

@@ -1,0 +1,31 @@
+[package]
+name = "refineid-gui-core"
+description = "Headless UI controller and presentation driver interface for RefineID"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+refineid-auth.workspace = true
+refineid-card-ops.workspace = true
+refineid-client.workspace = true
+refineid-cms.workspace = true
+refineid-dev-errors.workspace = true
+refineid-doc-sign.workspace = true
+refineid-pace.workspace = true
+refineid-pcsc.workspace = true
+refineid-pkcs15.workspace = true
+# IDENTITY_OFFER_GRACE_MS, the bound on the phone's certificate in memory.
+refineid-rapp.workspace = true
+refineid-rapp-core.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+refineid-apdu.workspace = true
+refineid-doc-sign = { workspace = true, features = ["testkit"] }

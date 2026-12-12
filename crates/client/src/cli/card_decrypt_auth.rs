@@ -1,0 +1,183 @@
+// Copyright 2026 Petri Koistinen
+// SPDX-License-Identifier: Apache-2.0
+
+//! `card decrypt-auth` typed arguments.
+
+use std::path::PathBuf;
+
+use super::{ArgParseError, argv::RemainingArgv, verb::VerbTag};
+
+/// What `refineid card decrypt-auth help`
+/// prints. The man page refineid(1) carries the same facts.
+pub const HELP: &str = "\
+usage: refineid card decrypt-auth --in PATH --out PATH [--reader SUBSTR]
+
+PIN1 and decrypt with the authentication key.
+Prints nothing on success; -v shows each step.
+  --in P      ciphertext
+  --out P     output file for the plaintext
+  --reader S  narrow to readers whose name contains S
+";
+
+/// Parsed `card decrypt-auth --in PATH --out PATH
+/// [--reader SUBSTR]` arguments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecryptAuthArgs {
+    /// Input ciphertext file (`--in PATH`); must be exactly the
+    /// RSA-3072 modulus length (384 bytes).
+    pub input: PathBuf,
+    /// Output plaintext file (`--out PATH`); receives the
+    /// PKCS#1 v1.5-unpadded plaintext payload.
+    pub output: PathBuf,
+    /// Optional reader-name substring (`--reader SUBSTR`).
+    /// Tier 0 `String`; presentational input to `ReaderFilter`.
+    pub reader_filter: Option<String>,
+}
+
+impl DecryptAuthArgs {
+    /// Execute the `card decrypt-auth` verb. Silent on success;
+    /// `verbose` prints the step report.
+    #[must_use]
+    pub fn run(self, verbose: bool) -> std::process::ExitCode {
+        let Self {
+            input,
+            output,
+            reader_filter,
+        } = self;
+        let cmd = "card decrypt-auth";
+        let pin = crate::pin_source::PinSource::Ask(Box::new(move || {
+            super::util::prompt_pin_bytes(cmd, super::util::PROMPT_PIN1)
+                .map(|bytes| refineid_auth::UnvalidatedSecret::from_owned_bytes(bytes.to_vec()))
+                .map_err(|status| crate::pin_source::PinEntryError { status })
+        }));
+        let options = crate::card_decrypt::DecryptAuthOptions {
+            input,
+            output,
+            pin,
+            reader_filter,
+        };
+        let backend = refineid_pcsc::PcscBackend;
+        match crate::card_decrypt::decrypt_auth_first(backend, options) {
+            Ok(report) => {
+                super::util::print_report(verbose, &report);
+                crate::exit_status::ExitStatus::Ok.into()
+            }
+            Err(crate::card_decrypt::DecryptAuthError::ReaderPick(pe)) => {
+                super::util::reader_pick_exit(cmd, &pe)
+            }
+            Err(crate::card_decrypt::DecryptAuthError::PinEntry(entry)) => entry.status.into(),
+            Err(e)
+                if matches!(
+                    &e,
+                    crate::card_decrypt::DecryptAuthError::PinRejected(_)
+                        | crate::card_decrypt::DecryptAuthError::RetryFloor(_)
+                        | crate::card_decrypt::DecryptAuthError::PinPolicy(_)
+                ) =>
+            {
+                eprintln!("{cmd}: {e}");
+                if matches!(
+                    &e,
+                    crate::card_decrypt::DecryptAuthError::PinRejected(
+                        refineid_auth::VerifyOutcome::Locked
+                    )
+                ) {
+                    eprintln!("  -> use the PUK to unblock Basic PIN 1 before retrying");
+                }
+                crate::exit_status::ExitStatus::CardCredentialRejected.into()
+            }
+            Err(e) => {
+                eprintln!("{cmd}: {e}");
+                crate::exit_status::ExitStatus::RuntimeFailure.into()
+            }
+        }
+    }
+
+    /// Parse the post-subcommand argv slice.
+    ///
+    /// # Errors
+    /// [`ArgParseError`] for any shape violation, including
+    /// missing required `--in` / `--out`.
+    pub fn parse(argv: RemainingArgv) -> Result<Self, ArgParseError> {
+        let mut input: Option<PathBuf> = None;
+        let mut output: Option<PathBuf> = None;
+        let mut reader_filter: Option<String> = None;
+        let tokens = argv.into_vec();
+        let mut iter = tokens.iter();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--in" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd: VerbTag::CardDecryptAuth,
+                        flag: "--in",
+                    })?;
+                    input = Some(PathBuf::from(value));
+                }
+                "--out" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd: VerbTag::CardDecryptAuth,
+                        flag: "--out",
+                    })?;
+                    output = Some(PathBuf::from(value));
+                }
+                "--reader" => {
+                    let value = iter.next().ok_or(ArgParseError::MissingValue {
+                        cmd: VerbTag::CardDecryptAuth,
+                        flag: "--reader",
+                    })?;
+                    reader_filter = Some(value.clone());
+                }
+                other => {
+                    return Err(ArgParseError::Unexpected {
+                        cmd: VerbTag::CardDecryptAuth,
+                        got: other.to_owned(),
+                    });
+                }
+            }
+        }
+        let input = input.ok_or(ArgParseError::Required {
+            cmd: VerbTag::CardDecryptAuth,
+            name: "--in PATH",
+        })?;
+        let output = output.ok_or(ArgParseError::Required {
+            cmd: VerbTag::CardDecryptAuth,
+            name: "--out PATH",
+        })?;
+        Ok(Self {
+            input,
+            output,
+            reader_filter,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::argv::fixtures::remaining_argv as argv;
+    use crate::test_util::{TestResult, check, check_true};
+
+    #[test]
+    fn parses_required_in_and_out() -> TestResult {
+        let a = DecryptAuthArgs::parse(argv(&["--in", "/tmp/i", "--out", "/tmp/o"]))?;
+        check(&a.input, &PathBuf::from("/tmp/i"), "input")?;
+        check(&a.output, &PathBuf::from("/tmp/o"), "output")
+    }
+
+    #[test]
+    fn missing_input_rejected() -> TestResult {
+        let r = DecryptAuthArgs::parse(argv(&["--out", "/tmp/o"]));
+        check_true(
+            matches!(r, Err(ArgParseError::Required { name, .. }) if name == "--in PATH"),
+            "Required(--in PATH)",
+        )
+    }
+
+    #[test]
+    fn missing_output_rejected() -> TestResult {
+        let r = DecryptAuthArgs::parse(argv(&["--in", "/tmp/i"]));
+        check_true(
+            matches!(r, Err(ArgParseError::Required { name, .. }) if name == "--out PATH"),
+            "Required(--out PATH)",
+        )
+    }
+}

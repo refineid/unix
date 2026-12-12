@@ -1,0 +1,25 @@
+[package]
+name = "refineid-gui-fltk"
+description = "FLTK presentation driver for RefineID"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[dependencies]
+fltk.workspace = true
+refineid-auth.workspace = true
+refineid-dev-errors.workspace = true
+refineid-gui-core.workspace = true
+refineid-pace.workspace = true
+refineid-pkcs15.workspace = true
+refineid-rapp-core.workspace = true
+zeroize.workspace = true

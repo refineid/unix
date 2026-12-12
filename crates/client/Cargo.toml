@@ -1,0 +1,90 @@
+[package]
+name = "refineid-client"
+description = "RefineID client library + CLI -- on-card metadata, eMRTD reads, PIN management, document signing, revocation checks."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "refineid"
+path = "src/bin/refineid.rs"
+
+[lints]
+workspace = true
+
+[features]
+# rustls (aws-lc-rs) by default, without needing a system OpenSSL.
+# Without a TLS backend,
+# `document sign --timestamp eu-qualified` could not reach
+# authorities that publish only an HTTPS endpoint.
+default = ["tls-rustls"]
+# Server-authenticated HTTPS support for public infrastructure
+# fetches (TSAs, validator APIs). Requires a TLS
+# backend feature at runtime; without one the HTTPS path reports
+# that no backend was compiled.
+https = ["dep:refineid-lib-tls"]
+# rustls backend for the public-infrastructure fetches: timestamp
+# authorities and validator APIs.
+tls-rustls = ["https", "refineid-lib-tls/tls-rustls", "dep:rustls-platform-verifier"]
+# Debug aid: read PINs from REFINEID_PIN1 / _PIN2 / _CURRENT_* /
+# _NEW_* environment variables instead of prompting. OFF by default
+# -- env-var PINs are visible in `ps` and inherited by child
+# processes. Kept behind this gate for CI / non-interactive
+# automation:
+#   cargo build --features pin-env-debug
+# The gate is compile-time, so a default build has no code path
+# that touches the variables at all. A release build (no debug
+# assertions) with this feature does not compile.
+pin-env-debug = []
+
+[build-dependencies]
+refineid-build-number.workspace = true
+
+[dev-dependencies]
+refineid-doc-sign = { workspace = true, features = ["testkit"] }
+
+[dependencies]
+refineid-apdu.workspace = true
+refineid-atr.workspace = true
+refineid-auth.workspace = true
+refineid-ber.workspace = true
+refineid-card-ops.workspace = true
+refineid-cms.workspace = true
+refineid-dev-errors.workspace = true
+refineid-digest.workspace = true
+refineid-doc-sign.workspace = true
+refineid-emrtd.workspace = true
+refineid-lib-tls = { workspace = true, optional = true }
+refineid-pace.workspace = true
+refineid-pcsc.workspace = true
+refineid-pkcs15.workspace = true
+refineid-rapp.workspace = true
+refineid-rapp-core.workspace = true
+refineid-remote.workspace = true
+refineid-scs.workspace = true
+refineid-sign.workspace = true
+hex.workspace = true
+# Locally validate DNSSEC before falling back once to the platform resolver
+# on unsigned or DNSSEC-unavailable networks.
+hickory-resolver.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+# The real and effective user and group of this process: a privileged
+# process keeps no user cache directory.
+rustix = { workspace = true, features = ["process"] }
+# Echo-off PIN prompt for CLI paths. PIN bytes never reach argv, env, or logs.
+rpassword.workspace = true
+zeroize.workspace = true
+# TLS server for `scs`: the loopback HTTPS listener, plus RAPP client auth.
+rustls.workspace = true
+rustls-platform-verifier = { workspace = true, optional = true }
+# P-256 for the SCS localhost identity (key, PKCS#8, ECDSA).
+p256.workspace = true
+pkcs8.workspace = true
+# Randomness for the SCS identity key and certificate serial.
+getrandom.workspace = true
+# JSON framing for the Web eID (`eu.webeid`) native messaging host.
+serde_json.workspace = true

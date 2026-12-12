@@ -1,0 +1,35 @@
+#!/bin/sh
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+#
+# Enables pcscd with polkit disabled in rc.conf: FreeBSD has no logind
+# seat, so a polkit-checked pcscd answers every client "Service not
+# available". Security note: with --disable-polkit, any local account on
+# a multi-user FreeBSD host can send APDUs to an inserted card (including
+# exhausting PIN/PUK retry counters); the install message warns admins to
+# restrict the pcscd socket or remove the card when unattended.
+#
+# On the live root this script then enables Bluetooth LE on every USB
+# Bluetooth adapter already attached whose HCI node is ready, without
+# waiting for the others; their next attach does it. pkg kills every
+# process a package script leaves behind, so this script starts no daemon
+# and leaves nothing in the background; the package message asks the
+# admin to restart pcscd and devd. An install into an alternate root only
+# edits that root.
+ROOT="${PKG_ROOTDIR:-/}"
+FLAG="--disable-polkit"
+HOOK="${PKG_PREFIX:-/usr/local}/libexec/refineid/refineid-bluetooth-le"
+
+sysrc -q -R "$ROOT" pcscd_enable=YES >/dev/null
+flags="$(sysrc -n -q -R "$ROOT" pcscd_flags 2>/dev/null || true)"
+case " $flags " in
+    *" $FLAG "*) ;;
+    *) sysrc -q -R "$ROOT" pcscd_flags="${flags:+$flags }$FLAG" >/dev/null ;;
+esac
+
+[ "$ROOT" = "/" ] || exit 0
+for dev in $(sysctl -N dev.ubt 2>/dev/null |
+    sed -n 's/^dev\.ubt\.\([0-9][0-9]*\)\.%driver$/ubt\1/p'); do
+    "$HOOK" -n "$dev" >/dev/null 2>&1 || true
+done
+exit 0

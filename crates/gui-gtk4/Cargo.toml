@@ -1,0 +1,27 @@
+[package]
+name = "refineid-gui-gtk4"
+description = "GTK4 presentation driver for RefineID"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+refineid-gui-core.workspace = true
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gtk4 = { workspace = true, features = ["v4_10"] }
+refineid-auth.workspace = true
+refineid-client.workspace = true
+refineid-pace.workspace = true
+refineid-pcsc.workspace = true
+refineid-pkcs15.workspace = true
+refineid-rapp-core.workspace = true
+rustix = { workspace = true, features = ["std", "stdio", "fs"] }
+serde_json.workspace = true
+zeroize.workspace = true

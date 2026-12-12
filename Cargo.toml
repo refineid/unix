@@ -1,0 +1,163 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/client",
+    "crates/dev-errors",
+    "crates/gui",
+    "crates/gui-core",
+    "crates/gui-fltk",
+    "crates/gui-gtk4",
+    "crates/pkcs11",
+    "crates/pkcs11-local",
+    "crates/rapp",
+    "crates/tls",
+    "tools/xtask",
+]
+exclude = ["core"]
+
+[workspace.package]
+# YY.M.D, the UTC day the code last changed, stamped by the pre-commit
+# hook (tools/version-stamp.sh). refineid_client::VERSION appends the
+# build number B for the project version YY.M.D.B.
+version = "26.12.12"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Petri Koistinen"]
+repository = "https://github.com/refineid/unix"
+
+[workspace.dependencies]
+# Workspace-internal crates. Version "26" matches any 26.x.y (CalVer year 26);
+# members refer to these via `<crate>.workspace = true`. No wildcards.
+refineid-client = { path = "crates/client", version = "26" }
+refineid-dev-errors = { path = "crates/dev-errors", version = "26" }
+refineid-gui-core = { path = "crates/gui-core", version = "26" }
+refineid-gui-fltk = { path = "crates/gui-fltk", version = "26" }
+refineid-gui-gtk4 = { path = "crates/gui-gtk4", version = "26" }
+refineid-lib-tls = { path = "crates/tls", version = "26" }
+refineid-rapp-core = { path = "crates/rapp", version = "26" }
+
+# Authoritative smart-card, eMRTD, document-signing, RAPP, and PKCS#11 core crates
+# (pinned via the `core` SHA-256 Git submodule).
+refineid-apdu = { path = "core/crates/apdu" }
+refineid-atr = { path = "core/crates/atr" }
+refineid-auth = { path = "core/crates/auth" }
+refineid-ber = { path = "core/crates/ber" }
+refineid-build-number = { path = "core/crates/build-number" }
+refineid-card-ops = { path = "core/crates/card-ops" }
+refineid-cms = { path = "core/crates/cms" }
+refineid-digest = { path = "core/crates/digest" }
+refineid-doc-sign = { path = "core/crates/doc-sign" }
+refineid-emrtd = { path = "core/crates/emrtd" }
+refineid-pace = { path = "core/crates/pace" }
+refineid-pcsc = { path = "core/crates/pcsc" }
+refineid-pkcs11 = { path = "core/crates/pkcs11", default-features = false }
+refineid-pkcs15 = { path = "core/crates/pkcs15" }
+refineid-rapp = { path = "core/crates/rapp" }
+refineid-rapp-requester = { path = "core/crates/rapp-requester" }
+refineid-remote = { path = "core/crates/remote" }
+refineid-scs = { path = "core/crates/scs" }
+refineid-sign = { path = "core/crates/sign" }
+
+fltk = "1.5.24"
+gtk4 = "0.11"
+
+# rustls backend for server-authenticated HTTPS (TSA calls, trusted
+# lists, validator APIs) using the default aws-lc-rs crypto provider
+# (post-quantum hybrid key exchange, active maintenance).
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std", "tls12", "logging"] }
+# The platform's trust store judges a server certificate: the Security
+# framework on macOS, rustls-native-certs elsewhere. It adds no crypto
+# provider of its own; rustls's aws-lc-rs provider verifies.
+rustls-platform-verifier = "0.7.1"
+
+# SHA-256 digests and hex encoding for diagnostic output.
+sha2 = "0.11"
+hex = "0.4"
+
+# DNSSEC-first resolution for certificate and timestamp endpoints. Hickory
+# performs local validation against the bundled root trust anchor; Tokio is
+# used only by a short-lived current-thread runtime around each attempt.
+hickory-resolver = { version = "0.26.1", default-features = false, features = ["dnssec-aws-lc-rs", "system-config", "tokio"] }
+tokio = { version = "1", default-features = false, features = ["net", "rt", "time"] }
+
+# Safe POSIX syscalls (uname, geteuid, O_NOFOLLOW) without unsafe FFI.
+rustix = { version = "1", default-features = false, features = ["system"] }
+
+# Random generation for session-local secrets and SCS identity keys.
+getrandom = "0.4"
+
+# Secret-material zeroize-on-drop for UI buffers and credentials.
+zeroize = { version = "1", features = ["zeroize_derive"] }
+
+# Echo-off PIN prompt for the CLI paths. PIN bytes never hit argv, env, or logs.
+rpassword = "7"
+
+# P-256 for the SCS localhost identity: key generation, PKCS#8 storage,
+# and the self-signed certificate's ECDSA signature.
+p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
+pkcs8 = { version = "0.11", features = ["alloc"] }
+
+# Policy checks (tools/xtask) and JSON framing (Web eID, SCS).
+proc-macro2 = { version = "1", features = ["span-locations"] }
+rustc_lexer = "0.1"
+serde_json = "1"
+syn = { version = "3", features = ["full", "visit"] }
+walkdir = "2"
+
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"
+
+[workspace.lints.rust]
+meta_variable_misuse = "warn"
+missing_copy_implementations = "warn"
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+single_use_lifetimes = "warn"
+trivial_numeric_casts = "warn"
+unsafe_code = "deny"
+unused_import_braces = "warn"
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+variant_size_differences = "warn"
+
+[workspace.lints.rustdoc]
+bare_urls = "deny"
+broken_intra_doc_links = "deny"
+invalid_codeblock_attributes = "deny"
+invalid_html_tags = "deny"
+invalid_rust_codeblocks = "deny"
+missing_crate_level_docs = "deny"
+private_intra_doc_links = "deny"
+redundant_explicit_links = "deny"
+
+# Bounded debug info: keeps line tables for panic/test backtraces while
+# eliminating heavy DWARF type descriptions. Inherited by [profile.test].
+[profile.dev]
+debug = 1
+
+# Release-profile hardening.
+#
+# `panic = "abort"` applies to the whole workspace (a profile setting,
+# not a per-package one). With it, a panic in the PKCS#11 cdylib cannot
+# unwind across the `extern "C"` boundary -- it aborts instead. To keep
+# a consuming host (Firefox/NSS) alive, every FFI entry point that runs
+# real work wraps its body in `std::panic::catch_unwind` and maps a
+# caught panic to a status code.
+[profile.release]
+opt-level = 3
+lto = "thin"                 # cross-crate optimisation; fat LTO's memory peak OOMs 8 GB machines
+codegen-units = 1            # one unit per crate: reproducibility + better optimisation
+strip = "symbols"            # strip debug symbols from the final binary
+overflow-checks = true       # runtime overflow checks (off by default in release)
+panic = "abort"              # no unwinding; smaller binary, simpler crash model
+debug = false                # no debug info in release binary
+
+[workspace.lints.clippy]
+# https://rust-lang.github.io/rust-clippy/master/index.html
+enum_glob_use = "deny"
+unwrap_used = "deny"
+allow_attributes_without_reason = "deny"
+chunks_exact_to_as_chunks = "allow"
+double_must_use = "allow"

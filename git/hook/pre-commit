@@ -1,0 +1,46 @@
+#!/bin/sh
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+# Keep this script 100% POSIX sh compatible.
+#
+# Mandatory pre-commit gate (git config core.hooksPath git/hook).
+# Bypassing this hook (--no-verify) is prohibited.
+
+set -eu
+
+expected_ident="Petri Koistinen <petri.koistinen@refineid.fi>"
+author_ident=$(git var GIT_AUTHOR_IDENT | sed 's/ [0-9]* [+-][0-9]*$//')
+committer_ident=$(git var GIT_COMMITTER_IDENT | sed 's/ [0-9]* [+-][0-9]*$//')
+if [ "$author_ident" != "$expected_ident" ] || [ "$committer_ident" != "$expected_ident" ]; then
+    echo "pre-commit: Author and Committer must be '$expected_ident'." >&2
+    echo "  got author:    $author_ident" >&2
+    echo "  got committer: $committer_ident" >&2
+    exit 1
+fi
+
+root=$(git rev-parse --show-toplevel)
+
+# Only an entirely prose-only staged change takes the documentation lane.
+if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" commit; then
+    exit 0
+else
+    status=$?
+    [ "$status" -eq 1 ] || exit "$status"
+fi
+
+# Check the author's staged paths BEFORE updating Cargo.lock so commits
+# touching only workflows, hooks, or documentation never advance Cargo.lock
+# or bump the workspace version (#437).
+if git diff --cached --name-only | grep -q -v -E '^(\.github/|git/hook/|Documentation/)|\.md$|^LICENSE|^\.gitignore$|^\.editorconfig$' ; then
+    if [ -f "$root/Cargo.lock" ] && [ "${REFINEID_SKIP_CORE_UPDATE:-}" != "1" ]; then
+        "$root/tools/update-core.sh"
+        git add "$root/core" "$root/Cargo.lock"
+    fi
+    stamped=$("$root/tools/version-stamp.sh")
+    if [ -n "$stamped" ]; then
+        echo "$stamped"
+        git add "$root/Cargo.toml" "$root/Cargo.lock"
+    fi
+fi
+
+exec "$root/tools/verify-commit.sh"

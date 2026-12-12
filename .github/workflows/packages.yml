@@ -1,0 +1,290 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+name: packages
+
+# A v<YY.M.D>.<HHMM> tag, pushed by hand, is a release: <YY.M.D> is the
+# workspace version in Cargo.toml and <HHMM> the UTC minute of the stamp.
+# The minute is the build number of every binary and package of the run,
+# so the release builds the Ubuntu and FreeBSD packages at version
+# YY.M.D.B from the tag's pinned `core` submodule, attaches them and their
+# SHA256SUMS manifest to the tag's GitHub Release, verifies checksums before
+# signing, and publishes the signed Ubuntu and FreeBSD repositories to
+# GitHub Pages.
+#
+# A manual run (`workflow_dispatch`) builds packages and signed repositories
+# as workflow artifacts without creating a GitHub Release; it deploys to
+# GitHub Pages only when `republish_pages` is explicitly set to `true`.
+#
+# Documentation/reference/packages.md describes the pipeline and setup.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      republish_pages:
+        description: 'Deploy rebuilt repository site (from existing releases) to GitHub Pages'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+
+jobs:
+  prepare:
+    name: Version and core revision
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      build-number: ${{ steps.resolve.outputs.build-number }}
+      core-revision: ${{ steps.resolve.outputs.core-revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - id: resolve
+        run: |
+          [ -z "${REFINEID_BUILD_MARK+set}" ] || { echo "::error::a release carries no REFINEID_BUILD_MARK"; exit 1; }
+          day="$(script/version.sh --day)"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            stamp='^v([0-9]+\.[0-9]+\.[0-9]+)\.([01][0-9]|2[0-3])([0-5][0-9])$'
+            if ! [[ "$GITHUB_REF_NAME" =~ $stamp ]]; then
+              echo "::error::tag $GITHUB_REF_NAME is not v<YY.M.D>.<HHMM> with HHMM a UTC time of day"
+              exit 1
+            fi
+            if [ "${BASH_REMATCH[1]}" != "$day" ]; then
+              echo "::error::tag $GITHUB_REF_NAME names the day ${BASH_REMATCH[1]}, the workspace version is $day"
+              exit 1
+            fi
+            REFINEID_BUILD_NUMBER="$((10#${BASH_REMATCH[2]}${BASH_REMATCH[3]}))"
+            export REFINEID_BUILD_NUMBER
+          fi
+          version="$(script/version.sh)"
+          core_revision="$(git -C core rev-parse HEAD)"
+          [ -n "$core_revision" ]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build-number=${version##*.}" >> "$GITHUB_OUTPUT"
+          echo "core-revision=$core_revision" >> "$GITHUB_OUTPUT"
+
+  deb:
+    name: Ubuntu 26.04 ${{ matrix.arch }}
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: ubuntu:26.04
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      REFINEID_BUILD_NUMBER: ${{ needs.prepare.outputs.build-number }}
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates git rustup build-essential cmake pkg-config dpkg-dev \
+            libpcsclite-dev libgtk-4-dev libgtk-3-dev libpango1.0-dev libcairo2-dev \
+            libfontconfig-dev libx11-dev libxext-dev libxinerama-dev \
+            libxcursor-dev libxrender-dev libxfixes-dev libxft-dev libxi-dev \
+            libxrandr-dev libxkbcommon-dev libwayland-dev libgl-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - name: Install the Rust toolchain
+        run: rustup toolchain install stable --profile minimal
+      - name: Build packages
+        run: script/package-deb.sh
+      - name: Keep one architecture-independent package
+        if: matrix.arch != 'amd64'
+        run: rm -f target/deb/*_all.deb
+      - name: Record SHA-256 manifest
+        run: |
+          (cd target/deb && sha256sum *.deb | sort -k2) > "target/deb/SHA256SUMS.deb-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-${{ matrix.arch }}
+          path: |
+            target/deb/*.deb
+            target/deb/SHA256SUMS.deb-${{ matrix.arch }}
+          if-no-files-found: error
+
+  freebsd:
+    name: FreeBSD 15 amd64
+    needs: prepare
+    runs-on: ubuntu-24.04
+    env:
+      REFINEID_BUILD_NUMBER: ${{ needs.prepare.outputs.build-number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        with:
+          release: '15.1'
+          envs: REFINEID_BUILD_NUMBER
+          prepare: |
+            pkg install -y git rust pkgconf cmake ninja evdev-proto \
+              pcsc-lite libccid p11-kit nss xdg-desktop-portal-gtk \
+              gtk4 gtk3 pango cairo fontconfig \
+              wayland libxkbcommon dbus mesa-libs libX11 libXext libXinerama \
+              libXcursor libXrender libXfixes libXft libXi libXrandr
+          run: |
+            script/package-freebsd.sh
+            mkdir -p dist
+            mv target/freebsd/*.pkg dist/
+            (cd dist && for f in *.pkg; do printf '%s  %s\n' "$(sha256 -q "$f")" "$f"; done | sort -k2) > dist/SHA256SUMS.freebsd-amd64
+            rm -rf target
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pkg-freebsd-amd64
+          path: |
+            dist/*.pkg
+            dist/SHA256SUMS.freebsd-amd64
+          if-no-files-found: error
+
+  release:
+    name: GitHub Release
+    if: github.event_name == 'push'
+    needs: [prepare, deb, freebsd]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify package manifests and assemble SHA256SUMS
+        run: |
+          (
+            cd dist
+            cat SHA256SUMS.deb-* SHA256SUMS.freebsd-* | sort -k2 > SHA256SUMS
+            sha256sum -c SHA256SUMS
+            rm -f SHA256SUMS.deb-* SHA256SUMS.freebsd-*
+          )
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_REVISION: ${{ needs.prepare.outputs.core-revision }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.deb dist/*.pkg dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "RefineID $GITHUB_REF_NAME" \
+            --notes "Built with refineid/core $CORE_REVISION."
+
+  repository:
+    name: Signed repositories
+    if: ${{ !cancelled() && !failure() }}
+    needs: [deb, freebsd, release]
+    runs-on: ubuntu-24.04
+    environment: packages
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only a tag push adds freshly built packages; a manual run republishes
+      # from existing releases alone.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'push'
+        with:
+          path: incoming
+          merge-multiple: true
+      - name: Verify freshly built artifacts against build manifests
+        if: github.event_name == 'push'
+        run: |
+          (
+            cd incoming
+            cat SHA256SUMS.deb-* SHA256SUMS.freebsd-* | sort -k2 > SHA256SUMS.current
+            sha256sum -c SHA256SUMS.current
+            rm -f SHA256SUMS.deb-* SHA256SUMS.freebsd-* SHA256SUMS.current
+          )
+      - name: Fetch and verify packages of every release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p incoming
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json tagName --jq '.[].tagName' \
+            | while read -r tag; do
+                [ -n "$tag" ] || continue
+                rel_dir="$(mktemp -d "$RUNNER_TEMP/release-XXXXXX")"
+                gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+                  --dir "$rel_dir" \
+                  --pattern '*.deb' --pattern '*.pkg' --pattern 'SHA256SUMS' || true
+                if [ -f "$rel_dir/SHA256SUMS" ]; then
+                  (cd "$rel_dir" && sha256sum -c SHA256SUMS)
+                fi
+                for pkg in "$rel_dir"/*.deb "$rel_dir"/*.pkg; do
+                  [ -f "$pkg" ] || continue
+                  base="$(basename "$pkg")"
+                  if [ ! -f "incoming/$base" ]; then
+                    cp "$pkg" "incoming/$base"
+                  fi
+                done
+                rm -rf "$rel_dir"
+              done
+          ls -l incoming
+      - name: Build the Ubuntu repository
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          command -v apt-ftparchive >/dev/null \
+            || { sudo apt-get update && sudo apt-get install -y apt-utils; }
+          key="$RUNNER_TEMP/apt-signing-key.asc"
+          trap 'rm -f "$key"' EXIT
+          ( umask 077 && printf '%s\n' "$APT_SIGNING_KEY" > "$key" )
+          script/package-repo.sh ubuntu "$key" incoming site
+      # The action passes the variables named in envs to the VM over ssh
+      # SendEnv; the key exists only in this step's environment.
+      - name: Build the FreeBSD repository
+        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        env:
+          PKG_SIGNING_KEY: ${{ secrets.PKG_SIGNING_KEY }}
+        with:
+          release: '15.1'
+          envs: PKG_SIGNING_KEY
+          run: |
+            umask 077
+            key="$(mktemp /tmp/pkg-signing-key.XXXXXX)"
+            trap 'rm -f "$key"' EXIT
+            printf '%s\n' "$PKG_SIGNING_KEY" > "$key"
+            script/package-repo.sh freebsd "$key" incoming site
+      - name: Write the front page
+        run: script/package-site.sh site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: site
+
+  deploy:
+    name: Publish to GitHub Pages
+    if: ${{ !cancelled() && needs.repository.result == 'success' && (github.event_name == 'push' || inputs.republish_pages == true) }}
+    needs: repository
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
