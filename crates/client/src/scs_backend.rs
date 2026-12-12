@@ -676,6 +676,7 @@ fn map_auth_failure<E: core::fmt::Display>(err: AuthError<E>) -> BackendFailure 
         | AuthError::Outcome(_)
         | AuthError::PinLength(_)
         | AuthError::UnsupportedSlot { .. }
+        | AuthError::PinNotAwaitingActivation(_)
         | AuthError::Command(_) => {
             BackendFailure::SigningUnavailable("sign chain failed".to_owned())
         }

@@ -1112,6 +1112,7 @@ fn map_auth_error<E: fmt::Display>(err: AuthError<E>) -> WebEidError {
         AuthError::Transport(_)
         | AuthError::Outcome(_)
         | AuthError::UnsupportedSlot { .. }
+        | AuthError::PinNotAwaitingActivation(_)
         | AuthError::Command(_) => WebEidError::fatal("PIN verification failed"),
     }
 }

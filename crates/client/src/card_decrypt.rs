@@ -187,6 +187,9 @@ fn auth_to_decrypt<E: fmt::Display>(e: AuthError<E>) -> DecryptAuthError {
         AuthError::UnsupportedSlot { scheme, slot } => {
             DecryptAuthError::Transport(format!("{slot:?} is not supported under {scheme:?}"))
         }
+        AuthError::PinNotAwaitingActivation(slot) => {
+            DecryptAuthError::Transport(format!("{slot:?} is not awaiting activation"))
+        }
         AuthError::Command(detail) => {
             DecryptAuthError::Transport(format!("auth command: {detail}"))
         }

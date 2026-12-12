@@ -18,7 +18,6 @@
   "crates/client/src/phone_sign.rs": 1,
   "crates/client/src/reader_keyboard.rs": 13,
   "crates/client/src/scs_backend.rs": 10,
-  "crates/client/src/scs_server.rs": 1,
   "crates/client/src/text.rs": 22,
   "crates/client/src/user_agent.rs": 5,
   "crates/client/src/verify.rs": 5,

@@ -950,6 +950,7 @@ mod tests {
             pin_retries_after: None,
             local_verify: LocalVerifyOutcome::Ok,
             below_requested_level: None,
+            timestamp_warnings: Vec::new(),
         }
     }
 

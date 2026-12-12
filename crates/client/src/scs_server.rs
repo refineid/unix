@@ -4,14 +4,18 @@
 //! The localhost SCS listener: TLS on 127.0.0.1:53952, one request
 //! per connection, dispatched to the protocol crate.
 //!
-//! Connections are served one at a time, in arrival order: a sign
-//! blocks the loop while the operator answers the PIN prompt, so one
-//! prompt is ever on screen. A failed connection is closed and the
-//! loop goes on; only the listener itself failing ends the server.
+//! Up to `MAX_CONCURRENT_CONNECTIONS` connections are served
+//! concurrently so fast queries such as `GET /version` stay responsive
+//! while an operator answers a PIN prompt; excess connections are closed
+//! immediately without spawning additional threads. Single-transaction
+//! serialization is enforced by [`TransactionManager`]. A failed
+//! connection is closed and the loop goes on; only the listener itself
+//! failing ends the server.
 
 use std::io::{Read as _, Write as _};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use refineid_scs::http::{Assembly, assemble};
@@ -37,6 +41,58 @@ const TOTAL_REQUEST_DEADLINE: Duration = Duration::from_secs(60);
 /// Maximum accepted request bytes (head + body).
 const MAX_REQUEST_BYTES: usize =
     refineid_scs::values::HTTP_HEAD_MAXIMUM_LENGTH + refineid_scs::values::HTTP_BODY_MAXIMUM_LENGTH;
+
+/// Maximum number of concurrent client connections served at once.
+///
+/// Bounding active worker threads prevents a local connection flood from
+/// exhausting OS threads while keeping fast queries like `GET /version`
+/// responsive during a blocking PIN prompt.
+const MAX_CONCURRENT_CONNECTIONS: usize = 16;
+
+/// Lock-free counter bounding live SCS connection threads.
+struct ConnectionLimiter {
+    active: AtomicUsize,
+    limit: usize,
+}
+
+impl ConnectionLimiter {
+    const fn new(limit: usize) -> Self {
+        Self {
+            active: AtomicUsize::new(0),
+            limit,
+        }
+    }
+
+    /// Acquire one worker slot, returning `None` when at capacity.
+    fn try_acquire(&self) -> Option<ConnectionPermit<'_>> {
+        let mut current = self.active.load(Ordering::Acquire);
+        loop {
+            if current >= self.limit {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(ConnectionPermit { limiter: self }),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+/// RAII guard releasing a connection slot on drop.
+struct ConnectionPermit<'a> {
+    limiter: &'a ConnectionLimiter,
+}
+
+impl Drop for ConnectionPermit<'_> {
+    fn drop(&mut self) {
+        self.limiter.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Serve the SCS on the loopback address until the listener fails.
 ///
@@ -95,11 +151,11 @@ pub fn serve(verbose: bool) -> std::process::ExitCode {
 }
 
 /// Accept and serve connections until `limit` connections have been
-/// served, or forever when `None`.
+/// accepted, or forever when `None`.
 ///
-/// Connections are served concurrently across threads so fast queries
-/// like `GET /version` remain responsive even while an operation or prompt
-/// is running on another connection.
+/// Connections are served concurrently up to [`MAX_CONCURRENT_CONNECTIONS`]
+/// worker threads so fast queries like `GET /version` remain responsive
+/// even while an operation or prompt is running on another connection.
 fn run_listener(
     listener: &TcpListener,
     config: &Arc<rustls::ServerConfig>,
@@ -108,10 +164,32 @@ fn run_listener(
     verbose: bool,
     limit: Option<u64>,
 ) -> std::process::ExitCode {
-    let mut served = 0_u64;
+    run_listener_with_cap(
+        listener,
+        config,
+        backend,
+        manager,
+        verbose,
+        limit,
+        MAX_CONCURRENT_CONNECTIONS,
+    )
+}
+
+/// Accept loop parameterized by maximum concurrent worker threads.
+fn run_listener_with_cap(
+    listener: &TcpListener,
+    config: &Arc<rustls::ServerConfig>,
+    backend: &dyn SigningBackend,
+    manager: &TransactionManager,
+    verbose: bool,
+    limit: Option<u64>,
+    max_concurrent: usize,
+) -> std::process::ExitCode {
+    let limiter = ConnectionLimiter::new(max_concurrent);
+    let mut accepted_count = 0_u64;
     std::thread::scope(|scope| {
         loop {
-            if limit.is_some_and(|allowed| served >= allowed) {
+            if limit.is_some_and(|allowed| accepted_count >= allowed) {
                 return ExitStatus::Ok.into();
             }
             let (stream, _) = match listener.accept() {
@@ -121,8 +199,17 @@ fn run_listener(
                     return ExitStatus::RuntimeFailure.into();
                 }
             };
-            served += 1;
+            accepted_count += 1;
+            let Some(permit) = limiter.try_acquire() else {
+                if verbose {
+                    eprintln!("scs: connection rejected: concurrency limit reached");
+                }
+                drop(stream);
+                continue;
+            };
+            let limiter_permit = permit;
             scope.spawn(move || {
+                let _permit = limiter_permit;
                 let outcome = serve_one(stream, config, backend, manager, verbose);
                 if verbose && let Err(error) = outcome {
                     eprintln!("scs: connection failed: {error}");
@@ -241,12 +328,13 @@ fn server_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{run_listener, server_config};
+    use super::{run_listener, run_listener_with_cap, server_config};
     use crate::test_util::{TestResult, check_true};
     use refineid_scs::{BackendFailure, KeyAlgorithm, SignPurpose, SignRequest, SigningBackend};
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::Arc;
+    use std::time::Duration;
 
     /// A canned signing backend answering a fixed signature.
     struct ScriptedBackend {
@@ -426,8 +514,17 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
         std::thread::scope(|scope| -> Result<(), Box<dyn core::error::Error>> {
-            let server = scope
-                .spawn(|| run_listener(&listener, &config, &backend, &manager, false, Some(2)));
+            const CONCURRENT_TEST_LIMIT: u64 = 2;
+            let server = scope.spawn(|| {
+                run_listener(
+                    &listener,
+                    &config,
+                    &backend,
+                    &manager,
+                    false,
+                    Some(CONCURRENT_TEST_LIMIT),
+                )
+            });
             let provider = rustls::crypto::aws_lc_rs::default_provider();
             let verifier = Arc::new(PinVerifier {
                 pinned: obtained.identity.cert_der.clone(),
@@ -468,6 +565,94 @@ mod tests {
             tls1.read_to_end(&mut answer1)?;
             let text1 = core::str::from_utf8(&answer1)?;
             check_true(text1.starts_with("HTTP/1.1 200 OK\r\n"), "client 1 status")?;
+
+            let status = server.join().map_err(|_| "server thread")?;
+            check_true(
+                status == crate::exit_status::ExitStatus::Ok.into(),
+                "server exits ok",
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Connections past the concurrency cap are dropped immediately without
+    /// spawning extra threads, and slots are freed once active connections end.
+    #[test]
+    fn excess_connections_are_dropped_at_concurrency_cap() -> TestResult {
+        let directory = crate::test_util::TempDir::new("scs-server-cap")?;
+        let obtained = crate::scs_identity::obtain_in(directory.path())?;
+        let config = server_config(&obtained.identity)?;
+        let backend = ScriptedBackend {
+            signature: b"signature".to_vec(),
+        };
+        let manager = refineid_scs::TransactionManager::new();
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let address = listener.local_addr()?;
+        std::thread::scope(|scope| -> Result<(), Box<dyn core::error::Error>> {
+            const CAP_TEST_ACCEPTED_LIMIT: u64 = 3;
+            const CAP_TEST_CONCURRENCY: usize = 1;
+            const PROBE_TIMEOUT_SECS: u64 = 2;
+            const PROBE_BUFFER_LEN: usize = 16;
+
+            let server = scope.spawn(|| {
+                run_listener_with_cap(
+                    &listener,
+                    &config,
+                    &backend,
+                    &manager,
+                    false,
+                    Some(CAP_TEST_ACCEPTED_LIMIT),
+                    CAP_TEST_CONCURRENCY,
+                )
+            });
+            let provider = rustls::crypto::aws_lc_rs::default_provider();
+            let verifier = Arc::new(PinVerifier {
+                pinned: obtained.identity.cert_der.clone(),
+                verifying_key: *obtained.identity.key.verifying_key(),
+            });
+            let client_config = Arc::new(
+                rustls::ClientConfig::builder_with_provider(provider.into())
+                    .with_safe_default_protocol_versions()?
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier)
+                    .with_no_client_auth(),
+            );
+            let name = rustls::pki_types::ServerName::try_from("localhost")?.to_owned();
+
+            // Hold the single worker slot open with client 1 after completing TLS handshake.
+            let mut conn1 = rustls::ClientConnection::new(client_config.clone(), name.clone())?;
+            let mut sock1 = std::net::TcpStream::connect(address)?;
+            let mut tls1 = rustls::Stream::new(&mut conn1, &mut sock1);
+            // Send part of the HTTP request so the server thread has definitely entered serve_one.
+            tls1.write_all(b"GET /version HTTP/1.1\r\n")?;
+            tls1.flush()?;
+
+            // Client 2 arrives while the cap (1) is saturated and must be closed cleanly.
+            let mut sock2 = std::net::TcpStream::connect(address)?;
+            sock2.set_read_timeout(Some(Duration::from_secs(PROBE_TIMEOUT_SECS)))?;
+            let mut probe = [0_u8; PROBE_BUFFER_LEN];
+            let read_res = sock2.read(&mut probe);
+            let closed = matches!(read_res, Ok(0) | Err(_));
+            check_true(closed, "excess connection is closed without spawning")?;
+
+            // Finish client 1 so the slot is released.
+            tls1.write_all(b"Content-Length: 0\r\n\r\n")?;
+            tls1.flush()?;
+            let mut answer1 = Vec::new();
+            tls1.read_to_end(&mut answer1)?;
+            let text1 = core::str::from_utf8(&answer1)?;
+            check_true(text1.starts_with("HTTP/1.1 200 OK\r\n"), "client 1 ok")?;
+
+            // Client 3 now succeeds after the slot is freed.
+            let mut conn3 = rustls::ClientConnection::new(client_config, name)?;
+            let mut sock3 = std::net::TcpStream::connect(address)?;
+            let mut tls3 = rustls::Stream::new(&mut conn3, &mut sock3);
+            tls3.write_all(b"GET /version HTTP/1.1\r\nContent-Length: 0\r\n\r\n")?;
+            tls3.flush()?;
+            let mut answer3 = Vec::new();
+            tls3.read_to_end(&mut answer3)?;
+            let text3 = core::str::from_utf8(&answer3)?;
+            check_true(text3.starts_with("HTTP/1.1 200 OK\r\n"), "client 3 ok")?;
 
             let status = server.join().map_err(|_| "server thread")?;
             check_true(

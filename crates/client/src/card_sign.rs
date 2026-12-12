@@ -30,9 +30,9 @@ use refineid_pcsc::{
     ReaderFilter, ReaderPickError,
 };
 use refineid_pkcs15::{
-    CertSlot, ChipSerial, DiscoveredAuthenticationProfile, DiscoveredQualifiedSignatureProfile,
-    KeyReference, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _, QualifiedKeyReference,
-    UnvalidatedCertificate, render_chip_serial,
+    AuthenticationKeyReference, CertSlot, ChipSerial, DiscoveredAuthenticationProfile,
+    DiscoveredQualifiedSignatureProfile, PKCS15_AID, Pkcs15Error, Pkcs15Ops as _,
+    QualifiedKeyReference, UnvalidatedCertificate, render_chip_serial,
 };
 use refineid_sign::{
     KeyRef, QualifiedUnlockError, SignError, SignOps as _, SignScheme, SigningKey,
@@ -100,7 +100,7 @@ pub enum ResolvedKeyTarget {
     /// Fixed FINEID / default EstEID key reference under `SignScheme`.
     Fixed(KeyRef),
     /// EF.PrKDF-discovered authentication key reference.
-    DiscoveredAuth(KeyReference),
+    DiscoveredAuth(AuthenticationKeyReference),
     /// EF.PrKDF-discovered qualified-signature key reference.
     DiscoveredQualified(QualifiedKeyReference),
 }
@@ -621,6 +621,9 @@ fn auth_err_to_sign_kind<TE: fmt::Display>(_slot: SignSlot, error: AuthError<TE>
         AuthError::Pin2ChangeRequired => SignErrorKind::Pin2ChangeRequired,
         AuthError::UnsupportedSlot { scheme, slot: pin } => {
             SignErrorKind::Transport(format!("{pin:?} is not supported under {scheme:?}"))
+        }
+        AuthError::PinNotAwaitingActivation(pin) => {
+            SignErrorKind::Transport(format!("{pin:?} is not awaiting activation"))
         }
         AuthError::Command(detail) => SignErrorKind::Transport(format!("auth command: {detail}")),
     }

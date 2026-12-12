@@ -269,7 +269,7 @@ pub(super) fn pin_source_at_use(
 ) -> PinSource {
     PinSource::Ask(Box::new(move || {
         pin_env_or_prompt_bytes(cmd, env_var, prompt)
-            .map(|bytes| UnvalidatedSecret::from_owned_bytes(bytes.to_vec()))
+            .map(|mut bytes| UnvalidatedSecret::from_owned_bytes(std::mem::take(&mut *bytes)))
             .map_err(|status| PinEntryError { status })
     }))
 }
