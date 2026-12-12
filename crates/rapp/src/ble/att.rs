@@ -176,13 +176,10 @@ const UUID_SEPARATOR: u8 = b'-';
 const HEX_TEN: u8 = 10;
 
 impl Uuid128 {
-    /// The UUID written `text` in the canonical form
-    /// `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`.
-    ///
-    /// # Panics
-    /// On text that is not a UUID; only constant initializers call this,
-    /// so the build fails instead.
-    const fn parse(text: &str) -> Self {
+    /// Parses `text` in canonical form
+    /// `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`, returning `None` if `text` is
+    /// not a valid 128-bit UUID.
+    const fn try_parse(text: &str) -> Option<Self> {
         let bytes = text.as_bytes();
         let mut octets = [0u8; UUID128_SIZE];
         let mut filled = 0;
@@ -198,20 +195,36 @@ impl Uuid128 {
                 b'0'..=b'9' => byte - b'0',
                 b'a'..=b'f' => byte - b'a' + HEX_TEN,
                 b'A'..=b'F' => byte - b'A' + HEX_TEN,
-                _ => panic!("not a UUID"),
+                _ => return None,
             };
             match high {
                 None => high = Some(digit),
                 Some(upper) => {
-                    assert!(filled < UUID128_SIZE, "UUID too long");
+                    if filled >= UUID128_SIZE {
+                        return None;
+                    }
                     octets[filled] = (upper << HEX_DIGIT_BITS) | digit;
                     filled += 1;
                     high = None;
                 }
             }
         }
-        assert!(filled == UUID128_SIZE && high.is_none(), "UUID too short");
-        Self(octets)
+        if filled != UUID128_SIZE || high.is_some() {
+            return None;
+        }
+        Some(Self(octets))
+    }
+
+    /// Parses a compile-time UUID literal; only `const` initializers call
+    /// this so an invalid literal fails compilation rather than panicking
+    /// at run time.
+    const fn parse(text: &str) -> Self {
+        let parsed = Self::try_parse(text);
+        assert!(parsed.is_some(), "compile-time UUID literal must be valid");
+        match parsed {
+            Some(uuid) => uuid,
+            None => Self([0u8; UUID128_SIZE]),
+        }
     }
 
     /// The UUID from its on-air octets, least significant first (Vol 3,
@@ -1107,6 +1120,23 @@ mod tests {
         assert!(
             !super::CharacteristicProperties(PROPERTY_WRITE)
                 .are(PROPERTY_WRITE | PROPERTY_INDICATE, PROPERTY_EXTENDED)
+        );
+    }
+
+    #[test]
+    fn uuid_try_parse_rejects_malformed_input_without_panicking() {
+        assert_eq!(
+            Uuid128::try_parse("7E39FD02-A6B5-4D78-9E11-37E28E9545F1"),
+            Some(RAPP_CHANNEL_UUID)
+        );
+        assert_eq!(
+            Uuid128::try_parse("7E39FD02-A6B5-4D78-9E11-37E28E9545FG"),
+            None
+        );
+        assert_eq!(Uuid128::try_parse("7E39FD02"), None);
+        assert_eq!(
+            Uuid128::try_parse("7E39FD02-A6B5-4D78-9E11-37E28E9545F100"),
+            None
         );
     }
 }

@@ -155,6 +155,7 @@ debug = false                # no debug info in release binary
 [workspace.lints.clippy]
 # https://rust-lang.github.io/rust-clippy/master/index.html
 enum_glob_use = "deny"
+expect_used = "deny"
 unwrap_used = "deny"
 allow_attributes_without_reason = "deny"
 chunks_exact_to_as_chunks = "allow"

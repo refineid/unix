@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,12 @@ use crate::model::{
     CanRequest, CardSource, GuiCan, GuiSecret, ManagedCard, PairedPhone, RappPairingState,
     ReaderPresence, SignFormat, UiState, UserIntent,
 };
+
+/// Locks `mutex`, recovering the guarded value if a thread panicked while
+/// holding it so a background failure never cascades into a GUI crash.
+fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Where the signed form of `documents` goes: its default name, carrying
 /// the signature's best-signature-time once signed, else `clock`.
@@ -154,7 +160,7 @@ impl RefineIdController {
     /// Holds `der`, the certificate just read through the phone of
     /// `pair_id`, in memory.
     fn hold_phone_certificate(&self, pair_id: PairId, der: Vec<u8>) {
-        *self.phone_certificate.lock().expect("mutex lock") = Some(HeldCertificate {
+        *lock_recover(&self.phone_certificate) = Some(HeldCertificate {
             pair_id,
             der,
             sighted: Instant::now(),
@@ -163,10 +169,7 @@ impl RefineIdController {
 
     /// A look saw the phone of `pair_id`: its certificate stays.
     fn phone_sighted(&self, pair_id: PairId) {
-        if let Some(held) = self
-            .phone_certificate
-            .lock()
-            .expect("mutex lock")
+        if let Some(held) = lock_recover(&self.phone_certificate)
             .as_mut()
             .filter(|held| held.pair_id == pair_id)
         {
@@ -176,13 +179,13 @@ impl RefineIdController {
 
     /// The phone went, withdrew or was forgotten: its certificate goes.
     fn drop_phone_certificate(&self) {
-        *self.phone_certificate.lock().expect("mutex lock") = None;
+        *lock_recover(&self.phone_certificate) = None;
     }
 
     /// The certificate held for the phone of `pair_id`, unless no look has
     /// seen the phone for [`PHONE_CERTIFICATE_GRACE`], which drops it.
     fn held_phone_certificate(&self, pair_id: PairId) -> Option<Vec<u8>> {
-        let mut held = self.phone_certificate.lock().expect("mutex lock");
+        let mut held = lock_recover(&self.phone_certificate);
         if held.as_ref().is_some_and(|held| {
             held.pair_id != pair_id || held.sighted.elapsed() >= PHONE_CERTIFICATE_GRACE
         }) {
@@ -201,7 +204,7 @@ impl RefineIdController {
 
     /// Read the current UI state snapshot.
     pub fn state(&self) -> UiState {
-        self.state.lock().expect("mutex lock").clone()
+        lock_recover(&self.state).clone()
     }
 
     /// Mutate state and notify the presentation driver.
@@ -210,7 +213,7 @@ impl RefineIdController {
         F: FnOnce(&mut UiState),
     {
         let snapshot = {
-            let mut state = self.state.lock().expect("mutex lock");
+            let mut state = lock_recover(&self.state);
             f(&mut state);
             state.clone()
         };
@@ -605,10 +608,7 @@ impl RefineIdController {
     /// card in them, if any. No reader, or none with a card, is an empty
     /// list, not an error.
     fn inspect(&self) -> Inspection {
-        let can = self
-            .can
-            .lock()
-            .expect("mutex lock")
+        let can = lock_recover(&self.can)
             .as_ref()
             .and_then(|gui_can| gui_can.to_can().ok());
         match refineid_client::card_manager::inspect_cards(None, can.as_ref()) {
@@ -619,7 +619,7 @@ impl RefineIdController {
             Err(CardCheckError::NeedCan) => Inspection::Can(CanRequest::Needed),
             Err(CardCheckError::BadCan) => {
                 refineid_dev_errors::report!(Gui, "card access number refused", "BadCan");
-                *self.can.lock().expect("mutex lock") = None;
+                *lock_recover(&self.can) = None;
                 Inspection::Can(CanRequest::Refused)
             }
             Err(error) => {
@@ -633,9 +633,9 @@ impl RefineIdController {
     /// differs from the last one seen: the number was typed for the card
     /// that was in the reader then.
     fn forget_can_on_change(&self, signature: &[(String, bool)]) {
-        let mut last = self.last_signature.lock().expect("mutex lock");
+        let mut last = lock_recover(&self.last_signature);
         if *last != signature {
-            *self.can.lock().expect("mutex lock") = None;
+            *lock_recover(&self.can) = None;
             last.clear();
             last.extend_from_slice(signature);
         }
@@ -1058,7 +1058,7 @@ impl RefineIdController {
 
     /// Opens the contactless card in the reader with `can`.
     fn enter_can(self: &Arc<Self>, can: GuiCan) {
-        *self.can.lock().expect("mutex lock") = Some(can);
+        *lock_recover(&self.can) = Some(can);
         self.update_state(|state| state.can_request = None);
         self.refresh_cards();
     }
@@ -1206,10 +1206,7 @@ impl RefineIdController {
             return;
         }
 
-        let gui_can = self
-            .can
-            .lock()
-            .expect("mutex lock")
+        let gui_can = lock_recover(&self.can)
             .as_ref()
             .map(GuiCan::duplicate_for_session);
         self.update_state(|s| {
@@ -2516,5 +2513,25 @@ mod tests {
             crate::window::WindowContent::derive(&state),
             crate::window::WindowContent::LineOnly
         );
+    }
+
+    #[test]
+    fn poisoned_mutex_recovers_instead_of_panicking() {
+        let controller = RefineIdController::with_switch_directory(None, |_| {});
+        let poisoned = Arc::clone(&controller);
+        let handle = thread::spawn(move || {
+            let _guard = poisoned.state.lock();
+            panic!("simulated worker panic while holding state lock");
+        });
+        assert!(handle.join().is_err());
+
+        // Subsequent reads and updates must recover the inner state rather
+        // than crashing the process on poison.
+        let before = controller.state();
+        controller.update_state(|state| {
+            state.status_message = "recovered".to_owned();
+        });
+        assert_eq!(controller.state().status_message, "recovered");
+        assert_eq!(before.status_message, "");
     }
 }

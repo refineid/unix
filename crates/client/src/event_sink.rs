@@ -1010,10 +1010,6 @@ mod tests {
         // here. The unwrap is in test code only; production
         // sinks write bytes directly without round-tripping
         // through String.
-        #[expect(
-            clippy::expect_used,
-            reason = "test-only render helper; JsonEscapingWriter produces valid UTF-8 by construction (UTF-8 input + ASCII-only escapes), so from_utf8 cannot fail"
-        )]
         String::from_utf8(buf).expect(
             "JsonEscapingWriter only writes valid UTF-8 (input is UTF-8, escapes are ASCII)",
         )

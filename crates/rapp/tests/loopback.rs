@@ -283,6 +283,10 @@ enum StorageConfirmation {
 /// Runs the custodian half of code pairing and returns its stored half:
 /// `CPace` KC2 as responder, then `Noise_XXpsk3` under its key, then the
 /// hello, confirmation, and storage exchanges.
+#[allow(
+    clippy::expect_used,
+    reason = "integration test fixture helper; panics on unexpected test setup failure"
+)]
 fn proxy_pair<T: FrameTransport>(transport: T, shown_code: &str) -> PairRecord {
     proxy_pair_confirming(
         transport,

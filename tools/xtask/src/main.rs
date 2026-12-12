@@ -59,7 +59,14 @@ fn main() {
         }
     };
 
-    if let Err(error) = check_magic_numbers(&workspace_root(), &mode) {
+    let root = match workspace_root() {
+        Ok(root) => root,
+        Err(error) => {
+            eprintln!("{error}");
+            process::exit(POLICY_EXIT_CODE);
+        }
+    };
+    if let Err(error) = check_magic_numbers(&root, &mode) {
         eprintln!("{error}");
         process::exit(POLICY_EXIT_CODE);
     }
@@ -69,14 +76,19 @@ fn main() {
 /// `cargo run` names at run time, never the one compiled in, so a
 /// binary built in one checkout and reused from another, as a shared
 /// target directory allows, still checks the checkout it runs in.
-fn workspace_root() -> PathBuf {
+fn workspace_root() -> Result<PathBuf, String> {
     let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
-        .expect("cargo run sets CARGO_MANIFEST_DIR for xtask");
+        .ok_or_else(|| "CARGO_MANIFEST_DIR is not set (run xtask via cargo run)".to_owned())?;
     Path::new(&manifest_dir)
         .parent()
         .and_then(Path::parent)
-        .expect("xtask is stored at tools/xtask")
-        .to_path_buf()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            format!(
+                "CARGO_MANIFEST_DIR '{}' is not nested under tools/xtask",
+                Path::new(&manifest_dir).display()
+            )
+        })
 }
 
 fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {

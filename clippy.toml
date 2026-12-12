@@ -3,3 +3,4 @@
 # 3 segments matches common `std::sync::Arc` / `core::fmt::Formatter` inline
 # usage; 4+ segment paths should be replaced with `use` declarations.
 absolute-paths-max-segments = 3
+allow-expect-in-tests = true
