@@ -32,19 +32,18 @@ use refineid_rapp::{
     CertificateFingerprint, CloseReason, CpaceKc2Responder, DEFAULT_OPERATION_LIFETIME_MS,
     DisplayName, EndpointRole, EstablishedSessionRuntime, LIVENESS_CHALLENGE_SIZE,
     LIVENESS_PING_AFTER_SILENCE_MS, OFFER_ID_SIZE, OfferId, OperationId, OperationRequest,
-    OperationResultMessage, PAIRING_BUSY_RETRY_AFTER_MIN_MS, PAIRING_CANDIDATES_MAX,
-    PAIRING_IDLE_EXPIRY_DAYS, PAIRING_IDLE_EXPIRY_MS, PairId, PairRecord, PairingBusy, PairingCode,
-    PairingHandshake, PairingOffer, PairingState, PingChallenge, ProfileName, ProgressEvent,
-    ProtocolErrorMessage, ProxyDispatch, ProxyFailure, ProxyOperationEngine,
-    QUIT_WITHDRAWAL_BOUND_MS, RecordStoreError, RequesterSessionEnd, ResultError, RuntimePoll,
-    RuntimeReceive, SESSION_READY_NONCE_SIZE, SessionHandshake, SignatureAlgorithm, SweepOutcome,
-    TransportProfile, TypedMessage, UserApproval, decode_pair_record, encode_pair_record,
-    generate_pair_key_material, standard_pairing_context_v2,
+    OperationResultMessage, PAIRING_BUSY_RETRY_AFTER_MIN_MS, PAIRING_CANDIDATES_MAX, PairId,
+    PairRecord, PairingBusy, PairingCode, PairingHandshake, PairingOffer, PairingState,
+    PingChallenge, ProfileName, ProgressEvent, ProtocolErrorMessage, ProxyDispatch, ProxyFailure,
+    ProxyOperationEngine, QUIT_WITHDRAWAL_BOUND_MS, RecordStoreError, RequesterSessionEnd,
+    ResultError, RuntimePoll, RuntimeReceive, SESSION_READY_NONCE_SIZE, SessionHandshake,
+    SignatureAlgorithm, TransportProfile, TypedMessage, UserApproval, generate_pair_key_material,
+    standard_pairing_context_v2,
 };
 use refineid_rapp_core::engine::{
     AdmissionError, OpenedConnection, OperationOutcome, PairingCandidateSource, PairingConnection,
     PairingError, PairingSearchError, Requester, RequesterConfig, Session, SessionEnd,
-    SessionError, Withdrawal, current_time_ms,
+    SessionError, Withdrawal,
 };
 use refineid_rapp_core::file_store::FilePairingStore;
 use refineid_rapp_core::remote::{CardRequest, RemoteError, RemoteReader, execute_on_session};
@@ -182,18 +181,6 @@ impl PairingStore for HaltingStore {
             return Err(StoreError::WriteRefused);
         }
         self.inner.update(pair_id, change)
-    }
-
-    fn sweep(
-        &mut self,
-        pair_id: PairId,
-        now_ms: u64,
-        session_established: bool,
-    ) -> Result<SweepOutcome, RecordStoreError<StoreError>> {
-        if self.halted {
-            return Err(RecordStoreError::Store(StoreError::WriteRefused));
-        }
-        self.inner.sweep(pair_id, now_ms, session_established)
     }
 
     fn rename_peer(
@@ -544,7 +531,7 @@ fn custodian_session_named<T: FrameTransport>(
             authentication.into_established().unwrap(),
             SESSION_START_MS,
         ),
-        operations: ProxyOperationEngine::new(record.serving_profiles().to_vec()),
+        operations: ProxyOperationEngine::new(record.profiles().to_vec()),
         transport,
         first_close: None,
     };
@@ -813,32 +800,6 @@ fn a_wait_for_a_card_that_runs_out_leaves_the_session_open() {
 }
 
 #[test]
-fn a_custodian_that_revoked_closes_in_place_of_ready_and_the_pairing_goes_here() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
-    let (requester_transport, mut proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let proxy = std::thread::spawn(move || {
-        let mut handshake =
-            SessionHandshake::begin_proxy(&proxy_pairing, TransportProfile::Stream).unwrap();
-        let m1 = BinaryFrame::reconstruct(proxy_transport.receive_frame().unwrap()).unwrap();
-        handshake.read_message(&m1).unwrap();
-        let m2 = handshake.write_message().unwrap();
-        proxy_transport.send_frame(m2.as_bytes()).unwrap();
-        let mut authentication = handshake.into_authentication().unwrap();
-        let notice = authentication.send_revocation_notice().unwrap();
-        proxy_transport.send_frame(notice.as_bytes()).unwrap();
-    });
-    assert_eq!(
-        requester.connect(pair_id, requester_transport).err(),
-        Some(SessionError::ClosedByPeer(CloseReason::PairingRevoked))
-    );
-    proxy.join().unwrap();
-    // Section 4.6 item 4: the pairing is revoked at once and its key goes.
-    assert!(requester.store().get(pair_id).is_err());
-}
-
-#[test]
 fn a_pairing_revoked_close_in_session_revokes_here() {
     let mut requester = test_requester();
     let granted = [ProfileName::CardStatus];
@@ -865,45 +826,17 @@ fn a_pairing_revoked_close_in_session_revokes_here() {
 }
 
 #[test]
-fn a_pairing_forgotten_while_disconnected_tells_the_phone_first_and_loses_its_key() {
+fn a_pairing_forgotten_while_disconnected_is_removed_immediately() {
     let mut requester = test_requester();
     let granted = [ProfileName::CardStatus];
-    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
-    requester.forget(pair_id, current_time_ms()).unwrap();
-    // Section 4.6 item 2: the forgotten record serves nothing: no
-    // session, no identity, no operation.
-    assert!(
-        requester
-            .store()
-            .get(pair_id)
-            .unwrap()
-            .pairing()
-            .serving_profiles()
-            .is_empty()
-    );
+    let (pair_id, _proxy_pairing) = paired(&mut requester, &granted);
+    requester.forget(pair_id).unwrap();
+    assert!(requester.store().get(pair_id).is_err());
     let (unused, _other) = MemoryTransport::pair(CANDIDATE, DEADLINE);
     assert!(matches!(
         requester.connect(pair_id, unused),
-        Err(SessionError::NotPaired(PairingState::Revoking))
+        Err(SessionError::UnknownPairing)
     ));
-    let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let proxy = std::thread::spawn(move || {
-        let mut custodian = custodian_with_card(&proxy_pairing, proxy_transport);
-        assert_eq!(custodian.receive_close(), CloseReason::PairingRevoked);
-    });
-    // The phone echoes the close (section 7.1 item 7).
-    assert_eq!(
-        requester.send_revocation_notice(
-            pair_id,
-            requester_transport,
-            Instant::now() + DEADLINE,
-            current_time_ms()
-        ),
-        Ok(true)
-    );
-    proxy.join().unwrap();
-    // Section 4.6 item 3: the key is destroyed once the echo arrived.
-    assert!(requester.store().get(pair_id).is_err());
 }
 
 #[test]
@@ -915,7 +848,6 @@ fn a_pairing_forgotten_during_a_session_is_closed_on_it() {
         connected(&mut requester, pair_id, proxy_pairing, |mut custodian| {
             assert_eq!(custodian.receive_close(), CloseReason::PairingRevoked);
         });
-    requester.forget(pair_id, current_time_ms()).unwrap();
     requester.revoke_in_session(&mut session);
     proxy.join().unwrap();
     assert_eq!(session.end(), Some(SessionEnd::LocalClose));
@@ -932,13 +864,10 @@ fn a_pairing_another_program_forgot_during_a_session_loses_its_key_file_with_the
             assert_eq!(custodian.receive_close(), CloseReason::PairingRevoked);
         });
     // Another program on this computer forgets the phone while this one
-    // holds the session; this program's copy of the record still reads
-    // usable.
+    // holds the session; this program's cached copy still reads usable.
     FilePairingStore::open(&directory)
         .unwrap()
-        .update(pair_id, &mut |record| {
-            Some(record.forgotten(current_time_ms()))
-        })
+        .remove(pair_id)
         .unwrap();
     assert_eq!(
         requester.store().get(pair_id).unwrap().state(),
@@ -946,8 +875,6 @@ fn a_pairing_another_program_forgot_during_a_session_loses_its_key_file_with_the
     );
     requester.revoke_in_session(&mut session);
     proxy.join().unwrap();
-    // Section 4.6 item 3: the key is destroyed once the close is sent,
-    // file and all.
     assert!(requester.store().get(pair_id).is_err());
     assert!(
         FilePairingStore::open(&directory)
@@ -991,397 +918,6 @@ fn a_session_handshake_that_fails_changes_nothing_stored() {
         PairingState::PairedDisconnected
     );
     std::fs::remove_dir_all(&directory).unwrap();
-}
-
-/// One day, from the pairing's idle expiry of thirty.
-fn day_ms() -> u64 {
-    PAIRING_IDLE_EXPIRY_MS / PAIRING_IDLE_EXPIRY_DAYS
-}
-
-#[test]
-fn a_forgotten_pairing_whose_phone_never_appears_goes_at_last_session_plus_thirty_days() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
-    let (mut session, proxy) =
-        connected(&mut requester, pair_id, proxy_pairing, |mut custodian| {
-            assert_eq!(custodian.receive_close(), CloseReason::Normal);
-        });
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    let last = last_session(&requester, pair_id).unwrap();
-    requester.forget(pair_id, current_time_ms()).unwrap();
-    // Section 4.6 item 3: the notice waits in the backlog, counted from
-    // the last session and not from the forget.
-    assert_eq!(
-        requester.expire_revocation_notices(last + PAIRING_IDLE_EXPIRY_MS - 1),
-        0
-    );
-    assert!(requester.store().get(pair_id).is_ok());
-    assert_eq!(
-        requester.expire_revocation_notices(last + PAIRING_IDLE_EXPIRY_MS),
-        1
-    );
-    assert!(requester.store().get(pair_id).is_err());
-}
-
-#[test]
-fn a_forgotten_pairing_whose_phone_appears_five_days_later_is_destroyed_on_the_echo() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
-    let proxy_copy = copy_of(&proxy_pairing);
-    let (mut session, proxy) =
-        connected(&mut requester, pair_id, proxy_pairing, |mut custodian| {
-            assert_eq!(custodian.receive_close(), CloseReason::Normal);
-        });
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    let last = last_session(&requester, pair_id).unwrap();
-    requester.forget(pair_id, current_time_ms()).unwrap();
-    let appeared_ms = last + 5 * day_ms();
-    assert_eq!(
-        requester.expire_revocation_notices(appeared_ms),
-        0,
-        "the forgotten pairing still waits in the backlog"
-    );
-    // Section 4.6 item 6: the phone appears, one session carries the close
-    // as its first message, and the echo destroys the key and the record.
-    let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let proxy = std::thread::spawn(move || {
-        let mut custodian = custodian_with_card(&proxy_copy, proxy_transport);
-        assert_eq!(custodian.receive_close(), CloseReason::PairingRevoked);
-    });
-    assert_eq!(
-        requester.send_revocation_notice(
-            pair_id,
-            requester_transport,
-            Instant::now() + DEADLINE,
-            current_time_ms()
-        ),
-        Ok(true)
-    );
-    proxy.join().unwrap();
-    assert!(requester.store().get(pair_id).is_err());
-}
-
-#[test]
-fn a_forgotten_pairing_is_told_while_another_pairing_is_active_and_in_session() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (first_id, first_proxy) = paired(&mut requester, &granted);
-    let (second_id, second_proxy) = paired(&mut requester, &granted);
-    // The active pairing holds an open session while the other pairing is
-    // forgotten.
-    let (mut session, proxy) = connected(&mut requester, first_id, first_proxy, |mut custodian| {
-        assert_eq!(custodian.receive_close(), CloseReason::Normal);
-    });
-    requester.forget(second_id, current_time_ms()).unwrap();
-    // Section 4.6 item 6: the forgotten pairing is told on its own
-    // connection while the active pairing's session stands.
-    let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let second = std::thread::spawn(move || {
-        let mut custodian = custodian_with_card(&second_proxy, proxy_transport);
-        assert_eq!(custodian.receive_close(), CloseReason::PairingRevoked);
-    });
-    assert_eq!(
-        requester.send_revocation_notice(
-            second_id,
-            requester_transport,
-            Instant::now() + DEADLINE,
-            current_time_ms()
-        ),
-        Ok(true)
-    );
-    second.join().unwrap();
-    assert!(requester.store().get(second_id).is_err());
-    // The active pairing and its session stand undisturbed.
-    assert!(requester.store().get(first_id).is_ok());
-    assert_eq!(session.end(), None);
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    assert!(requester.store().get(first_id).is_ok());
-}
-
-#[test]
-fn a_forgotten_pairing_past_its_idle_expiry_sends_nothing() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
-    let (mut session, proxy) =
-        connected(&mut requester, pair_id, proxy_pairing, |mut custodian| {
-            assert_eq!(custodian.receive_close(), CloseReason::Normal);
-        });
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    let last = last_session(&requester, pair_id).unwrap();
-    requester.forget(pair_id, current_time_ms()).unwrap();
-    // Past the idle expiry the notice owes nothing: no handshake message
-    // leaves, and the record goes untold.
-    let (requester_transport, mut proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let proxy = std::thread::spawn(move || {
-        assert!(proxy_transport.receive_frame().is_err());
-    });
-    assert_eq!(
-        requester.send_revocation_notice(
-            pair_id,
-            requester_transport,
-            Instant::now() + DEADLINE,
-            last + PAIRING_IDLE_EXPIRY_MS
-        ),
-        Err(SessionError::UnknownPairing)
-    );
-    proxy.join().unwrap();
-    assert!(requester.store().get(pair_id).is_err());
-}
-
-#[test]
-fn two_forgotten_pairings_pending_at_once_both_resolve() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (first_id, first_proxy) = paired(&mut requester, &granted);
-    let (second_id, second_proxy) = paired(&mut requester, &granted);
-    requester.forget(first_id, current_time_ms()).unwrap();
-    requester.forget(second_id, current_time_ms()).unwrap();
-    for (pair_id, proxy_pairing) in [(first_id, first_proxy), (second_id, second_proxy)] {
-        let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-        let proxy = std::thread::spawn(move || {
-            let mut custodian = custodian_with_card(&proxy_pairing, proxy_transport);
-            assert_eq!(custodian.receive_close(), CloseReason::PairingRevoked);
-        });
-        assert_eq!(
-            requester.send_revocation_notice(
-                pair_id,
-                requester_transport,
-                Instant::now() + DEADLINE,
-                current_time_ms()
-            ),
-            Ok(true)
-        );
-        proxy.join().unwrap();
-    }
-    assert!(requester.store().get(first_id).is_err());
-    assert!(requester.store().get(second_id).is_err());
-}
-
-#[test]
-fn a_forgotten_pairing_unreached_keeps_its_key() {
-    let mut requester = test_requester();
-    let granted = [ProfileName::CardStatus];
-    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
-    requester.forget(pair_id, current_time_ms()).unwrap();
-    // The phone's handshake answers but its echo never arrives: the close
-    // is not known to have been delivered, so the record stays.
-    let (requester_transport, mut proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let proxy = std::thread::spawn(move || {
-        let mut handshake =
-            SessionHandshake::begin_proxy(&proxy_pairing, TransportProfile::Stream).unwrap();
-        let m1 = BinaryFrame::reconstruct(proxy_transport.receive_frame().unwrap()).unwrap();
-        handshake.read_message(&m1).unwrap();
-        let m2 = handshake.write_message().unwrap();
-        proxy_transport.send_frame(m2.as_bytes()).unwrap();
-        let mut authentication = handshake.into_authentication().unwrap();
-        let ready = authentication
-            .send_ready(READY_NONCE, &name(CUSTODIAN_NAME))
-            .unwrap();
-        proxy_transport.send_frame(ready.as_bytes()).unwrap();
-        let close = BinaryFrame::reconstruct(proxy_transport.receive_frame().unwrap()).unwrap();
-        let mut runtime =
-            EstablishedSessionRuntime::new(authentication.into_established().unwrap(), 0);
-        let RuntimeReceive::PeerClosed { .. } = runtime.receive(&close, 0).unwrap() else {
-            panic!("expected the requester's revocation close");
-        };
-    });
-    assert_eq!(
-        requester.send_revocation_notice(
-            pair_id,
-            requester_transport,
-            Instant::now() + Duration::from_millis(200),
-            current_time_ms()
-        ),
-        Ok(false)
-    );
-    proxy.join().unwrap();
-    assert!(requester.store().get(pair_id).is_ok());
-}
-
-/// A second copy of the custodian's `record`, for a second session.
-fn copy_of(record: &PairRecord) -> PairRecord {
-    decode_pair_record(&encode_pair_record(record).unwrap()).unwrap()
-}
-
-/// The latest session time `requester` holds for `pair_id`.
-fn last_session<Store: PairingStore>(requester: &Requester<Store>, pair_id: PairId) -> Option<u64> {
-    requester
-        .store()
-        .get(pair_id)
-        .unwrap()
-        .pairing()
-        .last_session_at_ms()
-}
-
-#[test]
-fn a_session_notes_its_time_when_it_opens_and_when_it_ends() {
-    let mut requester = test_requester();
-    let (pair_id, proxy_pairing) = paired(&mut requester, &[ProfileName::CardStatus]);
-    assert_eq!(last_session(&requester, pair_id), None);
-    let before = current_time_ms();
-    let (mut session, proxy) = connected(
-        &mut requester,
-        pair_id,
-        copy_of(&proxy_pairing),
-        |mut custodian| {
-            assert_eq!(custodian.receive_close(), CloseReason::Normal);
-        },
-    );
-    let opened = last_session(&requester, pair_id).unwrap();
-    assert!(opened >= before);
-    std::thread::sleep(SHORT_DELAY);
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    let closed_here = last_session(&requester, pair_id).unwrap();
-    assert!(closed_here > opened);
-    // A session the phone ends is noted as well.
-    let (mut session, proxy) = connected(&mut requester, pair_id, proxy_pairing, |custodian| {
-        std::thread::sleep(SHORT_DELAY);
-        let Custodian {
-            mut runtime,
-            mut transport,
-            ..
-        } = custodian;
-        let notice = runtime.close_with_reason(CloseReason::Normal).unwrap();
-        transport.send_frame(notice.as_bytes()).unwrap();
-    });
-    assert_eq!(
-        requester.service(&mut session, DEADLINE),
-        Err(SessionError::ClosedByPeer(CloseReason::Normal))
-    );
-    proxy.join().unwrap();
-    assert!(last_session(&requester, pair_id).unwrap() > closed_here);
-    assert_eq!(
-        requester.store().get(pair_id).unwrap().state(),
-        PairingState::PairedDisconnected
-    );
-}
-
-#[test]
-fn a_pairing_without_a_session_for_thirty_days_expires_silently() {
-    let mut requester = test_requester();
-    let (pair_id, _proxy) = paired(&mut requester, &[ProfileName::CardStatus]);
-    let created = requester
-        .store()
-        .get(pair_id)
-        .unwrap()
-        .pairing()
-        .created_at_ms();
-    assert_eq!(
-        requester.expire_idle_pairings(created + PAIRING_IDLE_EXPIRY_MS - 1),
-        Ok(0)
-    );
-    assert_eq!(
-        requester.store().get(pair_id).unwrap().state(),
-        PairingState::PairedDisconnected
-    );
-    assert_eq!(
-        requester.expire_idle_pairings(created + PAIRING_IDLE_EXPIRY_MS),
-        Ok(1)
-    );
-    // Section 4.6 items 5 and 6: the pairing is revoked and its key
-    // destroyed at once; nothing is sent.
-    assert!(requester.store().get(pair_id).is_err());
-    let (unused, _other) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    assert!(matches!(
-        requester.connect(pair_id, unused),
-        Err(SessionError::UnknownPairing)
-    ));
-}
-
-#[test]
-fn the_idle_time_runs_from_the_latest_session() {
-    let mut requester = test_requester();
-    let (pair_id, proxy_pairing) = paired(&mut requester, &[ProfileName::CardStatus]);
-    let created = requester
-        .store()
-        .get(pair_id)
-        .unwrap()
-        .pairing()
-        .created_at_ms();
-    std::thread::sleep(SHORT_DELAY);
-    let (mut session, proxy) =
-        connected(&mut requester, pair_id, proxy_pairing, |mut custodian| {
-            assert_eq!(custodian.receive_close(), CloseReason::Normal);
-        });
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    let last = last_session(&requester, pair_id).unwrap();
-    assert!(last > created);
-    assert_eq!(
-        requester.expire_idle_pairings(created + PAIRING_IDLE_EXPIRY_MS),
-        Ok(0)
-    );
-    assert_eq!(
-        requester.expire_idle_pairings(last + PAIRING_IDLE_EXPIRY_MS - 1),
-        Ok(0)
-    );
-    assert_eq!(
-        requester.expire_idle_pairings(last + PAIRING_IDLE_EXPIRY_MS),
-        Ok(1)
-    );
-}
-
-#[test]
-fn a_pairing_in_session_never_expires() {
-    let mut requester = test_requester();
-    let (pair_id, proxy_pairing) = paired(&mut requester, &[ProfileName::CardStatus]);
-    let (mut session, proxy) =
-        connected(&mut requester, pair_id, proxy_pairing, |mut custodian| {
-            assert_eq!(custodian.receive_close(), CloseReason::Normal);
-        });
-    let far = current_time_ms() + PAIRING_IDLE_EXPIRY_MS * 2;
-    // The sweep notes the open session instead of expiring its pairing.
-    assert_eq!(requester.expire_idle_pairings(far), Ok(0));
-    assert_eq!(last_session(&requester, pair_id), Some(far));
-    assert_eq!(
-        requester.store().get(pair_id).unwrap().state(),
-        PairingState::PairedDisconnected
-    );
-    requester.disconnect(&mut session, CloseReason::Normal);
-    proxy.join().unwrap();
-    // Once it ended, the idle time runs from the latest time noted.
-    assert_eq!(last_session(&requester, pair_id), Some(far));
-    assert_eq!(
-        requester.expire_idle_pairings(far + PAIRING_IDLE_EXPIRY_MS - 1),
-        Ok(0)
-    );
-    assert_eq!(
-        requester.expire_idle_pairings(far + PAIRING_IDLE_EXPIRY_MS),
-        Ok(1)
-    );
-}
-
-#[test]
-fn an_idle_sweep_the_store_refused_is_repeated_by_the_next() {
-    let mut requester = requester_over(HaltingStore::default());
-    let (pair_id, _proxy) = paired(&mut requester, &[ProfileName::CardStatus]);
-    let created = requester
-        .store()
-        .get(pair_id)
-        .unwrap()
-        .pairing()
-        .created_at_ms();
-    let expiry = created + PAIRING_IDLE_EXPIRY_MS;
-    requester.store_mut().halted = true;
-    assert_eq!(
-        requester.expire_idle_pairings(expiry),
-        Err(StoreError::WriteRefused)
-    );
-    assert_eq!(
-        requester.store().get(pair_id).unwrap().state(),
-        PairingState::PairedDisconnected
-    );
-    requester.store_mut().halted = false;
-    assert_eq!(requester.expire_idle_pairings(expiry), Ok(1));
-    assert!(requester.store().get(pair_id).is_err());
 }
 
 #[test]

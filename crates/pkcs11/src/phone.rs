@@ -24,16 +24,9 @@
 //! none is open; that is the one thing the phone does. A phone that
 //! withdrew, or closed with `card_unavailable`, takes the token at once
 //! and is not dialed until it announces itself again (section 4.5 item 6);
-//! a request meanwhile is refused at once. A pairing forgotten on this
-//! computer while the thread holds its session is told to the phone on
-//! that session (section 4.6 item 1); the program that forgot it tells the
-//! phone when it appears otherwise, from the revocation backlog (item 6).
-//! The backlog runs alongside the active pairing while remote use is on,
-//! and alone while a local card suspends remote use or no pairing is
-//! usable.
-//! The thread sweeps the pairings for idle expiry when
-//! it starts and daily (section 4.6 item 5); a pairing that expires takes
-//! its slot with it, silently.
+//! a request meanwhile is refused at once. A pairing removed on this
+//! computer while the thread holds its session is closed on that session
+//! with `pairing_revoked` on a best-effort basis (section 4.6).
 //!
 //! The host finalizes the module when its user quits it or unloads the
 //! module, and that is this computer's withdrawal (section 4.5 item 8):
@@ -57,13 +50,12 @@ use refineid_pkcs11::remote::{
 use refineid_pkcs11::slot_kind::RemoteSlotId;
 use refineid_rapp::{IDENTITY_OFFER_GRACE_MS, RequesterSessionEnd, ResultError};
 use refineid_rapp_core::bridge::{browser_authenticate_operation, key_profile_of_certificate};
-use refineid_rapp_core::engine::{IDLE_SWEEP_INTERVAL, OperationOutcome, Withdrawal};
+use refineid_rapp_core::engine::{OperationOutcome, Withdrawal};
 use refineid_rapp_core::file_store::FilePairingStore;
 use refineid_rapp_core::ids::{CertificateFingerprint, PairId};
 use refineid_rapp_core::operations::CardOperationResult;
 use refineid_rapp_core::remote::{
-    BacklogSightings, PairSummary, RemoteError, RemoteReader, RemoteSession, SessionTier,
-    local_host_name,
+    PairSummary, RemoteError, RemoteReader, RemoteSession, SessionTier, local_host_name,
 };
 use refineid_rapp_core::store::PairingState;
 use refineid_rapp_core::view::{ConsumerAnswer, CustodianView};
@@ -143,11 +135,6 @@ const BUSY_PAUSE: Duration = Duration::from_secs(5);
 
 /// The pause while no usable pairing record exists.
 const UNPAIRED_PAUSE: Duration = Duration::from_secs(3);
-
-/// How often a held session lets the revocation backlog look for its
-/// phones (section 4.6 item 6): often enough to tell a phone that
-/// appears, seldom enough to leave the held session alone.
-const BACKLOG_DURING_SESSION: Duration = Duration::from_secs(30);
 
 /// How long a held session waits for a browser request, and then for the
 /// phone's traffic, in turn: the phone's pings and card reports are read
@@ -726,37 +713,18 @@ impl StoreSignature {
 /// look for the phone, dial as the view says, read the certificate, hold,
 /// answer.
 fn serve(shared: &Shared, requests: &Receiver<SignRequest>, store: &Path) {
-    let mut idle_swept: Option<Instant> = None;
     // The view of the phone, and the pairing it belongs to.
     let mut view = CustodianView::new();
     let mut viewed: Option<PairId> = None;
     // The store as last read, and its signature then: read again only
     // when the directory says something changed.
     let mut opened: Option<(StoreSignature, RemoteReader)> = None;
-    // In-sight memory for the revocation backlog (section 4.6 item 6): it
-    // lives as long as the thread, across reader reopens, so a phone that
-    // stays in sight is dialed once.
-    let mut sightings = BacklogSightings::default();
     while !shared.stopped() {
-        // A pairing that expires is gone: the round below finds no phone
-        // and the slot goes. A refused store is swept again on the next
-        // round.
-        if idle_swept.is_none_or(|at| at.elapsed() >= IDLE_SWEEP_INTERVAL)
-            && expire_idle_pairings(store)
-        {
-            idle_swept = Some(Instant::now());
-        }
         // A connected card reader with a card overrides RAPP: remote use
         // is suspended, and resumes with a fresh look when the card goes.
         if (shared.local_card)() {
             unpaired(shared, requests);
             viewed = None;
-            // A local card suspends remote use but not the revocation
-            // backlog, which is then the only remote activity (section
-            // 4.6 item 6).
-            if let Ok(mut backlog) = RemoteReader::open_local_without_sweep(store) {
-                backlog.tell_forgotten_phones(&mut sightings);
-            }
             pause(shared, SUSPENDED_PAUSE);
             continue;
         }
@@ -774,18 +742,10 @@ fn serve(shared: &Shared, requests: &Receiver<SignRequest>, store: &Path) {
             continue;
         };
         let Some(phone) = reader.phone() else {
-            // No usable pairing: the revocation backlog is the only remote
-            // activity (section 4.6 item 6).
-            reader.tell_forgotten_phones(&mut sightings);
             unpaired(shared, requests);
             viewed = None;
             continue;
         };
-        // A usable pairing does not stop the revocation backlog: a
-        // forgotten phone is still told when it appears, on its own
-        // connection, without disturbing the active pairing (section 4.6
-        // item 6).
-        reader.tell_forgotten_phones(&mut sightings);
         let Some(slot) = slot_id(&phone) else {
             unpaired(shared, requests);
             viewed = None;
@@ -810,16 +770,7 @@ fn serve(shared: &Shared, requests: &Receiver<SignRequest>, store: &Path) {
             Ok(session) => {
                 view.dial_succeeded();
                 shared.in_session.store(true, Ordering::Release);
-                let held = hold(
-                    shared,
-                    requests,
-                    store,
-                    reader,
-                    session,
-                    &phone,
-                    slot,
-                    &mut sightings,
-                );
+                let held = hold(shared, requests, store, reader, session, &phone, slot);
                 shared.in_session.store(false, Ordering::Release);
                 match held.after {
                     After::Grace => shared.token(|offering| offering.unconfirmed(Instant::now())),
@@ -890,13 +841,6 @@ fn dial_due(
         }
     }
     appeared || redial || asked
-}
-
-/// Sweeps the pairings in `store` for idle expiry (section 4.6 item 5);
-/// whether every change was stored.
-fn expire_idle_pairings(store: &Path) -> bool {
-    RemoteReader::open_local_without_sweep(store)
-        .is_ok_and(|mut reader| reader.expire_idle_pairings().is_ok())
 }
 
 /// No pairing to serve: the slot goes, requests that wait are told the
@@ -987,10 +931,6 @@ fn ended_by(error: &RemoteError) -> Option<After> {
 /// Keeps `session` while the record stays usable and the phone in sight,
 /// following the phone's card reports, answering the browser's requests
 /// on it and serving it between them (sections 8.3 and 8.4).
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the held session carries its thread, channel, store, reader, session, phone, slot and backlog sightings"
-)]
 fn hold(
     shared: &Shared,
     requests: &Receiver<SignRequest>,
@@ -999,7 +939,6 @@ fn hold(
     mut session: RemoteSession,
     phone: &PairSummary,
     slot: RemoteSlotId,
-    sightings: &mut BacklogSightings,
 ) -> Held {
     let tier = Some(session.tier());
     let mut confirmed: Option<Confirmed> = None;
@@ -1010,9 +949,6 @@ fn hold(
     // The store as last signed here: empty at first, so the first check
     // reads the record once, and after that only a changed store does.
     let mut record_seen = StoreSignature::default();
-    // The backlog last looked while this session stands: the round above
-    // looked before the dial, so the first look here waits its turn.
-    let mut backlog_checked = Instant::now();
     loop {
         if shared.stopped() {
             reader.withdraw_session(session);
@@ -1179,28 +1115,14 @@ fn hold(
             };
             match record {
                 HeldRecord::Usable | HeldRecord::Unreadable => {}
-                HeldRecord::Forgotten => {
+                HeldRecord::Gone => {
                     reader.revoke_in_session(session);
                     return Held {
                         after: After::Withdraw,
                         end: Some(RequesterSessionEnd::Revoked),
                     };
                 }
-                HeldRecord::Gone => {
-                    reader.close_session(session);
-                    return Held {
-                        after: After::Withdraw,
-                        end: None,
-                    };
-                }
             }
-        }
-        // The revocation backlog runs while the active pairing's session
-        // stands, on its own connection: a forgotten phone that appears is
-        // told without disturbing this session (section 4.6 item 6).
-        if backlog_checked.elapsed() >= BACKLOG_DURING_SESSION {
-            backlog_checked = Instant::now();
-            reader.tell_forgotten_phones(sightings);
         }
         match reader.service(&mut session, SERVICE_STEP) {
             Ok(()) => {}
@@ -1228,13 +1150,9 @@ fn hold(
 enum HeldRecord {
     /// The record still names the pairing as usable.
     Usable,
-    /// This computer's user forgot the pairing, or a new pairing
-    /// superseded it (RAPP v26.11.8 section 4.6 item 6): the phone is told
-    /// on the held session.
-    Forgotten,
-    /// The store reads but holds no usable record of the pairing: the
-    /// record is gone or no longer decodes. That is no forget, so the
-    /// session closes without the revocation notice (section 10.1).
+    /// The store reads but no longer holds a usable record for the pairing
+    /// (for example, another program forgot or superseded it): tell the
+    /// phone on the held session on a best-effort basis and withdraw.
     Gone,
     /// The store cannot be read just now; nothing is concluded.
     Unreadable,
@@ -1252,7 +1170,6 @@ fn held_record(store: &Path, pair_id: PairId) -> HeldRecord {
         .map(|pair| pair.state);
     match state {
         Some(PairingState::PairedDisconnected) => HeldRecord::Usable,
-        Some(PairingState::Revoking) => HeldRecord::Forgotten,
         _ => HeldRecord::Gone,
     }
 }
@@ -1414,8 +1331,8 @@ mod tests {
     use super::*;
     use refineid_pkcs11::remote::REMOTE_WAKE_WAIT;
     use refineid_rapp::{
-        DisplayName, EndpointRole, PAIR_ID_SIZE, PAIRING_IDLE_EXPIRY_MS, PairRecord, ProfileName,
-        compute_grants_hash, generate_pair_key_material,
+        DisplayName, EndpointRole, PAIR_ID_SIZE, PairRecord, ProfileName, compute_grants_hash,
+        generate_pair_key_material,
     };
     use refineid_rapp_core::engine::current_time_ms;
     use refineid_rapp_core::operations::{CardKeyProfile, CardOperation, SignatureAlgorithm};
@@ -1775,12 +1692,8 @@ mod tests {
 
     /// The pairing in the test's store.
     const PAIR_ID: [u8; PAIR_ID_SIZE] = *b"synthetic-pair-1";
-    /// When the test's pairing was made: past the idle limit at any run.
-    const LONG_AGO_MS: u64 = 1_700_000_000_000;
-    /// How long the test waits for the thread's sweep to reach the store.
-    const SWEEP_WAIT: Duration = Duration::from_secs(5);
-    /// The pause between looks at the store.
-    const SWEEP_LOOK: Duration = Duration::from_millis(20);
+    /// The pause between looks at the wake flag.
+    const WAKE_LOOK: Duration = Duration::from_millis(20);
 
     /// A fresh directory for a pairing store of the test's own.
     /// A store path no other test in this process uses: tests run in
@@ -1829,14 +1742,7 @@ mod tests {
         std::fs::remove_dir_all(&store).expect("the store removed");
     }
 
-    /// A confirmed pairing of [`PAIR_ID`] made at [`LONG_AGO_MS`] that has
-    /// had no session.
-    fn idle_pairing() -> PairingRecord {
-        pairing_made_at(LONG_AGO_MS)
-    }
-
-    /// A confirmed pairing of [`PAIR_ID`] made at `created_at_ms` that has
-    /// had no session.
+    /// A confirmed pairing of [`PAIR_ID`] made at `created_at_ms`.
     fn pairing_made_at(created_at_ms: u64) -> PairingRecord {
         let local = generate_pair_key_material().expect("local keys");
         let peer = generate_pair_key_material().expect("peer keys");
@@ -1858,26 +1764,6 @@ mod tests {
             })
             .expect("a valid record");
         PairingRecord::new(pairing, "iOS".to_owned()).expect("a requester record")
-    }
-
-    /// The state of [`PAIR_ID`] in `store`, once it reads as `state`, `None`
-    /// for no record, or [`SWEEP_WAIT`] passed.
-    fn state_within_wait(store: &Path, state: Option<PairingState>) -> Option<PairingState> {
-        let deadline = Instant::now() + SWEEP_WAIT;
-        loop {
-            let read = FilePairingStore::open_without_sweep(store)
-                .ok()
-                .and_then(|records| {
-                    records
-                        .get(PairId::from_array(PAIR_ID))
-                        .ok()
-                        .map(PairingRecord::state)
-                });
-            if read == state || Instant::now() >= deadline {
-                return read;
-            }
-            thread::sleep(SWEEP_LOOK);
-        }
     }
 
     /// A wait shorter than [`FIRST_WORD_WAIT`], which a reading must keep
@@ -1977,7 +1863,7 @@ mod tests {
         let session = Arc::clone(&shared);
         let reader = thread::spawn(move || {
             while !session.wanted() {
-                thread::sleep(SWEEP_LOOK);
+                thread::sleep(WAKE_LOOK);
             }
             session.token(|offering| offering.confirmed(CERTIFICATE.to_vec()));
         });
@@ -2071,10 +1957,9 @@ mod tests {
     #[test]
     fn a_stopped_source_offers_nothing_and_signs_nothing() {
         let store = scratch_store();
-        assert!(current_time_ms() >= LONG_AGO_MS + PAIRING_IDLE_EXPIRY_MS);
         FilePairingStore::open(&store)
             .expect("the test's store")
-            .insert(idle_pairing())
+            .insert(pairing_made_at(current_time_ms()))
             .expect("the pairing is stored");
         // Held here, the pairing's session lock keeps the thread from
         // dialing for the pairing.
@@ -2083,9 +1968,6 @@ mod tests {
         let source = PhoneSource::over_store(store.clone(), no_local_card);
         let _ = source.offered(REMOTE_WAKE_WAIT);
         assert!(source.worker.lock().expect("worker").is_some());
-        // The thread swept the test's store at its start: the pairing idle
-        // past the limit expired there, its record gone with its key.
-        assert_eq!(state_within_wait(&store, None), None);
         let run = source.shared.withdrawal();
         source.stop();
         // The run withdrew; the next one starts with its own withdrawal

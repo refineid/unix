@@ -9,14 +9,6 @@
 //! private key; nothing here prints or logs it. A pairing's file goes when
 //! its key does.
 //!
-//! No file holds a certificate. A record an earlier build stored with the
-//! holder's certificate is rewritten without it when the store loads it,
-//! keeping the file's age, and the pairing stays. A reader beside the
-//! owner does this too, since the module that serves the browser may be
-//! the only program running. A file owned by another user, as a privileged
-//! process with an inherited home directory sees, is left to its owner: a
-//! rewrite would take it from them.
-//!
 //! The store lives beside, not inside, the directory earlier releases used:
 //! those records belong to an older protocol revision and are left
 //! untouched rather than misread. A record file of an earlier encoding
@@ -26,17 +18,14 @@
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
-use refineid_rapp::{DisplayName, RecordStoreError, SweepOutcome};
+use refineid_rapp::{DisplayName, RecordStoreError};
 use zeroize::Zeroizing;
 
 use crate::ids::PairId;
-use crate::persistence::{
-    Stored, decode_pairing_record, decode_stored_pairing_record, encode_pairing_record,
-    is_superseded,
-};
+use crate::persistence::{decode_pairing_record, encode_pairing_record, is_superseded};
 use crate::store::{PairingRecord, PairingStore, StoreError};
 
 /// File extension of one stored pairing.
@@ -109,7 +98,7 @@ impl FilePairingStore {
     /// Opens the store in `directory` and loads every usable record,
     /// leaving the files of other records in place: a program that reads
     /// the store beside the one that owns it opens it this way, and never
-    /// deletes a record; it does rewrite a record that held a certificate.
+    /// deletes a record.
     /// A directory that does not exist is an empty store and is not created.
     ///
     /// # Errors
@@ -137,7 +126,7 @@ impl FilePairingStore {
             let Ok(bytes) = fs::read(&path).map(Zeroizing::new) else {
                 continue;
             };
-            let Ok((record, stored)) = decode_stored_pairing_record(&bytes) else {
+            let Ok(record) = decode_pairing_record(&bytes) else {
                 if sweep == Sweep::Remove && is_superseded(&bytes) {
                     // A pairing from an earlier protocol version: its
                     // holder pairs again, so the record goes.
@@ -145,11 +134,6 @@ impl FilePairingStore {
                 }
                 continue;
             };
-            if stored == Stored::Rewrite
-                && let Err(error) = rewrite_keeping_age(directory, &record)
-            {
-                refineid_dev_errors::report!(Rapp, "stored certificate not erased", error);
-            }
             let modified = entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
@@ -322,30 +306,6 @@ fn write_blob(directory: &Path, pair_id: PairId, blob: &[u8]) -> Result<(), Stor
     write_atomically(&path, blob, FILE_MODE).map_err(|_| StoreError::WriteRefused)
 }
 
-/// Rewrites `record`'s file at this build's revision, which holds no
-/// certificate. The file keeps its age: a rewrite says nothing of how
-/// recent the pairing is, which is what the store's order follows. Another
-/// user's file is left as it is.
-///
-/// # Errors
-/// [`StoreError::WriteRefused`] when the file cannot be rewritten; the next
-/// load tries again.
-fn rewrite_keeping_age(directory: &Path, record: &PairingRecord) -> Result<(), StoreError> {
-    let path = path_for(directory, record.pair_id());
-    let metadata = fs::metadata(&path).map_err(|_| StoreError::WriteRefused)?;
-    if metadata.uid() != rustix::process::geteuid().as_raw() {
-        return Ok(());
-    }
-    write_record(directory, record)?;
-    if let Ok(modified) = metadata.modified() {
-        let _ = File::options()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(modified));
-    }
-    Ok(())
-}
-
 /// Deletes `pair_id`'s file, its key with it, any temporary a stopped write
 /// left, and the addresses kept beside it.
 ///
@@ -447,17 +407,6 @@ impl PairingStore for FilePairingStore {
         outcome
     }
 
-    fn sweep(
-        &mut self,
-        pair_id: PairId,
-        now_ms: u64,
-        session_established: bool,
-    ) -> Result<SweepOutcome, RecordStoreError<StoreError>> {
-        self.change_in_place(pair_id, |current, write| {
-            current.sweep(now_ms, session_established, write)
-        })
-    }
-
     fn rename_peer(
         &mut self,
         pair_id: PairId,
@@ -481,74 +430,26 @@ impl PairingStore for FilePairingStore {
     reason = "test fixtures are constructed to be infallible"
 )]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use refineid_rapp::{
-        PAIRING_IDLE_EXPIRY_MS, PairingState, RecordStoreError, SweepOutcome, decode_pair_record,
-        encode_pair_record,
-    };
-
     use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
+    use refineid_rapp::PairingState;
+
     use super::{
         APPLICATION_DIRECTORY, CONFIG_DIRECTORY, FilePairingStore, HOME, SNAP_USER_COMMON,
-        STORE_DIRECTORY, Sweep, TEMPORARY_EXTENSION, XDG_CONFIG_HOME, directory_from, path_for,
+        STORE_DIRECTORY, TEMPORARY_EXTENSION, XDG_CONFIG_HOME, directory_from, path_for,
     };
     use crate::ids::PairId;
     use crate::store::{PairingStore, StoreError};
-    use crate::test_fixtures::{
-        CERTIFICATE_REVISION, CREATED_AT_MS, PAIRING_BLOB_MAGIC, PAIRING_BLOB_VERSION,
-        frame_certificate_revision, record,
-    };
-
-    /// Whether any file in `directory` holds `needle`.
-    fn any_file_holds(directory: &Path, needle: &[u8]) -> bool {
-        std::fs::read_dir(directory).unwrap().any(|entry| {
-            std::fs::read(entry.unwrap().path())
-                .unwrap()
-                .windows(needle.len())
-                .any(|window| window == needle)
-        })
-    }
-
-    /// A store in `directory` holding `pair_id`'s usable record as an
-    /// earlier build stored it, with the holder's certificate. Opening the
-    /// store has already rewritten it; the caller asserts that.
-    fn store_after_certificate(directory: &Path, pair_id: PairId) -> FilePairingStore {
-        write_certificate_revision(directory, pair_id);
-        FilePairingStore::open(directory).unwrap()
-    }
-
-    /// Writes `pair_id`'s usable record in `directory` as an earlier build
-    /// stored it, with the holder's certificate.
-    fn write_certificate_revision(directory: &Path, pair_id: PairId) {
-        std::fs::create_dir_all(directory).unwrap();
-        let blob = frame_certificate_revision(&record(pair_id), CERTIFICATE);
-        std::fs::write(path_for(directory, pair_id), blob).unwrap();
-        assert!(any_file_holds(directory, CERTIFICATE));
-    }
-
-    /// The encoding revision of `pair_id`'s file in `directory`.
-    fn revision_of(directory: &Path, pair_id: PairId) -> u8 {
-        let blob = std::fs::read(path_for(directory, pair_id)).unwrap();
-        *blob.get(PAIRING_BLOB_MAGIC.len()).unwrap()
-    }
+    use crate::test_fixtures::{PAIRING_BLOB_MAGIC, PAIRING_BLOB_VERSION, record};
 
     /// Synthetic pair identifiers.
     const FIRST: [u8; refineid_rapp::PAIR_ID_SIZE] = *b"synthetic-pair-1";
     const SECOND: [u8; refineid_rapp::PAIR_ID_SIZE] = *b"synthetic-pair-2";
-    /// A synthetic authentication certificate.
-    const CERTIFICATE: &[u8] = b"synthetic authentication certificate";
-    /// When the forgotten fixture's user forgot it.
-    const FORGOTTEN_AT_MS: u64 = 1_800_000_000_000;
-    /// When the fixture's pairing reaches the idle limit without a session.
-    const IDLE_LIMIT_AT_MS: u64 = CREATED_AT_MS + PAIRING_IDLE_EXPIRY_MS;
-    /// When another program noted a session to the fixture's pairing.
-    const SESSION_AT_MS: u64 = 1_700_500_000_000;
-    /// A revision before the earliest one this build reads.
-    const EARLIER_REVISION: u8 = CERTIFICATE_REVISION - 1;
+    /// A revision before the one this build reads.
+    const EARLIER_REVISION: u8 = PAIRING_BLOB_VERSION - 1;
     /// The body of a record of an earlier revision.
     const EARLIER_BODY: &[u8] = b"synthetic record of an earlier revision";
     /// The permission bits of a mode.
@@ -692,33 +593,6 @@ mod tests {
     }
 
     #[test]
-    fn a_forgotten_record_keeps_its_key_and_time_across_reopening() {
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut store = FilePairingStore::open(&directory).unwrap();
-        store.insert(record(pair_id)).unwrap();
-        let before = encode_pair_record(store.get(pair_id).unwrap().pairing()).unwrap();
-        store
-            .update(pair_id, &mut |entry| Some(entry.forgotten(FORGOTTEN_AT_MS)))
-            .unwrap();
-        let reopened = FilePairingStore::open(&directory).unwrap();
-        let loaded = reopened.get(pair_id).unwrap();
-        assert_eq!(loaded.state(), PairingState::Revoking);
-        assert_eq!(loaded.pairing().forgotten_at_ms(), Some(FORGOTTEN_AT_MS));
-        let expected = encode_pair_record(
-            &decode_pair_record(&before)
-                .unwrap()
-                .forgotten(FORGOTTEN_AT_MS),
-        )
-        .unwrap();
-        assert_eq!(
-            encode_pair_record(loaded.pairing()).unwrap().as_bytes(),
-            expected.as_bytes()
-        );
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
     fn an_open_without_sweep_skips_unusable_records_and_deletes_nothing() {
         let directory = scratch();
         {
@@ -755,184 +629,7 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_sweep_the_disk_refused_is_repeated_by_the_next() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut store = FilePairingStore::open(&directory).unwrap();
-        store.insert(record(pair_id)).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500)).unwrap();
-        // A sweep that changes nothing writes nothing.
-        assert_eq!(
-            store.sweep(pair_id, CREATED_AT_MS, false),
-            Ok(SweepOutcome::Kept)
-        );
-        assert_eq!(
-            store.sweep(pair_id, IDLE_LIMIT_AT_MS, false),
-            Err(RecordStoreError::Store(StoreError::WriteRefused))
-        );
-        assert_eq!(
-            store.get(pair_id).unwrap().state(),
-            PairingState::PairedDisconnected
-        );
-        let disk = FilePairingStore::open_without_sweep(&directory).unwrap();
-        assert_eq!(
-            disk.get(pair_id).unwrap().state(),
-            PairingState::PairedDisconnected
-        );
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(
-            store.sweep(pair_id, IDLE_LIMIT_AT_MS, false),
-            Ok(SweepOutcome::Expired)
-        );
-        let reopened = FilePairingStore::open(&directory).unwrap();
-        let expired = reopened.get(pair_id).unwrap();
-        assert_eq!(expired.state(), PairingState::Revoking);
-        assert_eq!(expired.pairing().forgotten_at_ms(), Some(IDLE_LIMIT_AT_MS));
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn an_idle_sweep_reads_the_session_another_program_noted() {
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut stale = FilePairingStore::open(&directory).unwrap();
-        stale.insert(record(pair_id)).unwrap();
-        let mut holder = FilePairingStore::open(&directory).unwrap();
-        assert_eq!(
-            holder.sweep(pair_id, SESSION_AT_MS, true),
-            Ok(SweepOutcome::Recorded)
-        );
-        assert_eq!(
-            stale.get(pair_id).unwrap().pairing().last_session_at_ms(),
-            None
-        );
-        assert_eq!(
-            stale.sweep(pair_id, IDLE_LIMIT_AT_MS, false),
-            Ok(SweepOutcome::Kept)
-        );
-        assert_eq!(
-            stale.get(pair_id).unwrap().pairing().last_session_at_ms(),
-            Some(SESSION_AT_MS)
-        );
-        std::fs::remove_file(path_for(&directory, pair_id)).unwrap();
-        assert_eq!(
-            stale.sweep(pair_id, IDLE_LIMIT_AT_MS, false),
-            Err(RecordStoreError::Store(StoreError::Unknown))
-        );
-        assert!(stale.pair_ids().is_empty());
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn no_file_this_store_writes_holds_a_certificate() {
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut store = FilePairingStore::open(&directory).unwrap();
-        store.insert(record(pair_id)).unwrap();
-        store.sweep(pair_id, SESSION_AT_MS, true).unwrap();
-        let renamed = refineid_rapp::DisplayName::parse("Beta Phone".to_owned()).unwrap();
-        assert_eq!(store.rename_peer(pair_id, &renamed), Ok(true));
-        assert_eq!(revision_of(&directory, pair_id), PAIRING_BLOB_VERSION);
-        let reopened = FilePairingStore::open_without_sweep(&directory).unwrap();
-        assert_eq!(
-            reopened
-                .get(pair_id)
-                .unwrap()
-                .pairing()
-                .last_session_at_ms(),
-            Some(SESSION_AT_MS)
-        );
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    /// A certificate an earlier build stored goes at the first load, the
-    /// day after it was stored as much as the week after, and by the
-    /// module's reader as much as by the owner's open; the pairing stays.
-    #[test]
-    fn a_stored_certificate_goes_at_the_first_load_and_the_pairing_stays() {
-        for sweep in [Sweep::Remove, Sweep::Keep] {
-            let directory = scratch();
-            let pair_id = PairId::from_array(FIRST);
-            write_certificate_revision(&directory, pair_id);
-            let store = FilePairingStore::load(&directory, sweep).unwrap();
-            assert!(!any_file_holds(&directory, CERTIFICATE));
-            assert_eq!(revision_of(&directory, pair_id), PAIRING_BLOB_VERSION);
-            assert_eq!(
-                store.get(pair_id).unwrap().state(),
-                PairingState::PairedDisconnected
-            );
-            let reread = FilePairingStore::load(&directory, Sweep::Keep).unwrap();
-            assert_eq!(
-                reread.get(pair_id).unwrap().state(),
-                PairingState::PairedDisconnected
-            );
-            std::fs::remove_dir_all(&directory).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_session_after_a_stored_certificate_writes_none_back() {
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut store = store_after_certificate(&directory, pair_id);
-        assert_eq!(
-            store.sweep(pair_id, SESSION_AT_MS, true),
-            Ok(SweepOutcome::Recorded)
-        );
-        assert!(!any_file_holds(&directory, CERTIFICATE));
-        assert_eq!(
-            store.get(pair_id).unwrap().pairing().last_session_at_ms(),
-            Some(SESSION_AT_MS)
-        );
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn a_rewrite_keeps_the_files_age_and_so_the_stores_order() {
-        let directory = scratch();
-        let (older, newer) = (PairId::from_array(FIRST), PairId::from_array(SECOND));
-        write_certificate_revision(&directory, older);
-        FilePairingStore::open(&directory)
-            .unwrap()
-            .insert(record(newer))
-            .unwrap();
-        // The open above rewrote the older file; write it as it was.
-        write_certificate_revision(&directory, older);
-        let now = SystemTime::now();
-        stamp(&directory, older, now - Duration::from_secs(STAMP_GAP_SECS));
-        stamp(&directory, newer, now);
-        let store = FilePairingStore::open(&directory).unwrap();
-        assert!(!any_file_holds(&directory, CERTIFICATE));
-        assert_eq!(store.pair_ids(), [newer, older]);
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn a_refused_rewrite_keeps_no_certificate_in_memory_and_the_next_load_makes_it() {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        write_certificate_revision(&directory, pair_id);
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let store = FilePairingStore::open_without_sweep(&directory).unwrap();
-        assert_eq!(revision_of(&directory, pair_id), CERTIFICATE_REVISION);
-        assert_eq!(
-            store.get(pair_id).unwrap().state(),
-            PairingState::PairedDisconnected
-        );
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        drop(FilePairingStore::open_without_sweep(&directory).unwrap());
-        assert!(!any_file_holds(&directory, CERTIFICATE));
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
     fn write_blob_does_not_follow_or_truncate_a_planted_tmp_symlink() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let directory = scratch();
         std::fs::create_dir_all(&directory).unwrap();
         let pair_id = PairId::from_array(FIRST);
@@ -978,57 +675,28 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_keeps_the_key_and_no_certificate() {
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut store = store_after_certificate(&directory, pair_id);
-        store
-            .update(pair_id, &mut |entry| Some(entry.forgotten(CREATED_AT_MS)))
-            .unwrap();
-        assert!(path_for(&directory, pair_id).exists());
-        assert!(!any_file_holds(&directory, CERTIFICATE));
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
     fn revoking_erases_the_file_and_any_temporary_a_stopped_write_left() {
         let directory = scratch();
         let pair_id = PairId::from_array(FIRST);
-        let mut store = store_after_certificate(&directory, pair_id);
+        let mut store = FilePairingStore::open(&directory).unwrap();
+        store.insert(record(pair_id)).unwrap();
         let leftover = path_for(&directory, pair_id).with_extension(TEMPORARY_EXTENSION);
-        std::fs::write(&leftover, CERTIFICATE).unwrap();
+        std::fs::write(&leftover, b"leftover").unwrap();
         store.remove(pair_id).unwrap();
         assert!(!path_for(&directory, pair_id).exists());
         assert!(!leftover.exists());
-        assert!(!any_file_holds(&directory, CERTIFICATE));
-        std::fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn expiring_writes_no_certificate_even_on_the_way_out() {
-        let directory = scratch();
-        let pair_id = PairId::from_array(FIRST);
-        let mut store = store_after_certificate(&directory, pair_id);
-        assert_eq!(
-            store.sweep(pair_id, IDLE_LIMIT_AT_MS, false),
-            Ok(SweepOutcome::Expired)
-        );
-        assert!(path_for(&directory, pair_id).exists());
-        assert!(!any_file_holds(&directory, CERTIFICATE));
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]
     fn a_refused_write_leaves_what_the_disk_holds() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let directory = scratch();
         let pair_id = PairId::from_array(FIRST);
         let mut store = FilePairingStore::open(&directory).unwrap();
         store.insert(record(pair_id)).unwrap();
         std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500)).unwrap();
         assert_eq!(
-            store.update(pair_id, &mut |entry| Some(entry.forgotten(FORGOTTEN_AT_MS))),
+            store.update(pair_id, &mut Some),
             Err(StoreError::WriteRefused)
         );
         assert_eq!(

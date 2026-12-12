@@ -708,6 +708,5 @@ mod tests {
             PairedPhone::from_summary(&summary(PairingState::PairedDisconnected)).expect("phone");
         assert_eq!(phone.name, "Alpha Phone");
         assert!(PairedPhone::from_summary(&summary(PairingState::StorageConfirming)).is_none());
-        assert!(PairedPhone::from_summary(&summary(PairingState::Revoking)).is_none());
     }
 }

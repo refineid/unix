@@ -454,9 +454,7 @@ impl RefineIdController {
         self.state().phone.is_some()
     }
 
-    /// Forgets the paired phone: it goes from the window at once, and the
-    /// phone is told when it appears, from the revocation backlog
-    /// (RAPP v26.11.8 section 4.6 item 6), in the background.
+    /// Forgets the paired phone: it goes from the window and store at once.
     fn forget_phone(self: &Arc<Self>) {
         let Some((pair_id, name)) = self
             .state()
@@ -475,7 +473,7 @@ impl RefineIdController {
         let controller = Arc::clone(self);
         thread::spawn(move || {
             let outcome =
-                RemoteReader::open_local().and_then(|mut reader| reader.forget_and_tell(pair_id));
+                RemoteReader::open_local().and_then(|mut reader| reader.forget_pair(pair_id));
             if let Err(error) = outcome {
                 controller.update_state(|state| {
                     state.status_message = format!("Could not forget {name}: {error}");

@@ -33,9 +33,8 @@
   "crates/rapp/src/ble/gatt.rs": 5,
   "crates/rapp/src/ble/hci.rs": 7,
   "crates/rapp/src/ble/transport.rs": 1,
-  "crates/rapp/src/file_store.rs": 10,
-  "crates/rapp/src/remote.rs": 7,
+  "crates/rapp/src/file_store.rs": 6,
+  "crates/rapp/src/remote.rs": 3,
   "crates/rapp/src/session_lock.rs": 8,
-  "crates/rapp/tests/loopback.rs": 3,
   "crates/tls/src/http.rs": 1
 }
