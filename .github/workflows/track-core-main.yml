@@ -89,18 +89,20 @@ jobs:
         if: steps.precheck.outputs.moved == 'yes'
         env:
           TARGET_SHA: ${{ steps.precheck.outputs.core_sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/core-update-artifact
         run: |
           set -euo pipefail
-          mkdir -p .core-update-artifact
-          printf '%s\n' "$TARGET_SHA" > .core-update-artifact/core-sha.txt
-          cp Cargo.lock .core-update-artifact/Cargo.lock
+          rm -rf "$ARTIFACT_DIR"
+          mkdir -p "$ARTIFACT_DIR"
+          printf '%s\n' "$TARGET_SHA" > "$ARTIFACT_DIR/core-sha.txt"
+          cp Cargo.lock "$ARTIFACT_DIR/Cargo.lock"
 
       - name: Upload verified core update artifact
         if: steps.precheck.outputs.moved == 'yes'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-update
-          path: .core-update-artifact
+          path: ${{ runner.temp }}/core-update-artifact
           if-no-files-found: error
 
   update-main:
@@ -124,7 +126,7 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: core-update
-          path: .core-update-artifact
+          path: ${{ runner.temp }}/core-update-artifact
 
       - name: Open and squash-merge core update pull request
         env:
@@ -133,13 +135,14 @@ jobs:
           BASE_SHA: ${{ needs.check.outputs.base_sha }}
           EXPECTED_SHA: ${{ needs.check.outputs.core_sha }}
           SHORT_SHA: ${{ needs.check.outputs.short_sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/core-update-artifact
         run: |
           set -euo pipefail
           if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
             echo "main advanced since check started; deferring to next run"
             exit 0
           fi
-          sha="$(tr -d '[:space:]' < .core-update-artifact/core-sha.txt)"
+          sha="$(tr -d '[:space:]' < "$ARTIFACT_DIR/core-sha.txt")"
           if [ "$sha" != "$EXPECTED_SHA" ] || ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
             echo "::error::Invalid core SHA in artifact: $sha" >&2
             exit 1
@@ -150,8 +153,7 @@ jobs:
             exit 0
           fi
           git update-index --cacheinfo "160000,$sha,core"
-          cp .core-update-artifact/Cargo.lock Cargo.lock
-          rm -rf .core-update-artifact
+          cp "$ARTIFACT_DIR/Cargo.lock" Cargo.lock
           git add Cargo.lock
           unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^(core|Cargo\.lock)$' || true)"
           if [ -n "$unexpected" ]; then
