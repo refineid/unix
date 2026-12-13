@@ -52,7 +52,7 @@ jobs:
       - name: Check that the tree builds on the moved core
         if: steps.moved.outputs.moved == 'yes'
         run: |
-          nix develop --no-update-lock-file -c cargo check --workspace --all-targets --locked
+          nix develop path:. --no-update-lock-file -c cargo check --workspace --all-targets --locked
 
   report:
     name: Report a core main incompatibility

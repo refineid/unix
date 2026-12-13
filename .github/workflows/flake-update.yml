@@ -32,7 +32,7 @@ jobs:
           submodules: true
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       - name: Update the lock
-        run: nix flake update
+        run: nix flake update --flake path:.
       - name: Stop when the lock is current
         id: changed
         run: |
@@ -46,8 +46,8 @@ jobs:
       - name: Build with the new lock
         if: steps.changed.outputs.changed == 'true'
         run: |
-          nix flake check --no-update-lock-file --fallback -L
-          nix build --no-update-lock-file --no-link --fallback -L
+          nix flake check path:. --no-update-lock-file --fallback -L
+          nix build path:. --no-update-lock-file --no-link --fallback -L
       - name: Upload verified flake.lock
         if: steps.changed.outputs.changed == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
