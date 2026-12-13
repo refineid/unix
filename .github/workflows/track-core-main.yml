@@ -65,6 +65,7 @@ jobs:
       - name: Open or update core-tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh label create core-tracking --description 'The head of refineid/core main does not build here' --color B60205 --force

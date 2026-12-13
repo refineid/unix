@@ -5,6 +5,11 @@ name: Dependabot verify
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -14,9 +19,10 @@ jobs:
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
-      startsWith(github.event.pull_request.head.ref, 'dependabot/cargo/') &&
+      startsWith(github.head_ref, 'dependabot/cargo/') &&
       !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -24,30 +30,81 @@ jobs:
           persist-credentials: false
           submodules: true
 
+      - name: Confirm checked-out revision matches event SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked out $actual, expected $EXPECTED_SHA" >&2
+            exit 1
+          fi
+
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Install system dependencies
         run: >-
-          sudo apt-get update && sudo apt-get install -y
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
           cmake pkg-config libpcsclite-dev libgtk-4-dev libgtk-3-dev
           libfontconfig-dev libx11-dev libxext-dev libxft-dev libxinerama-dev
           libxcursor-dev libxrender-dev libxfixes-dev libxi-dev libxrandr-dev
           libxkbcommon-dev libwayland-dev libpango1.0-dev libcairo2-dev
           libgl1-mesa-dev libglu1-mesa-dev
 
-      - name: Build, test, and lint with warnings denied
+      - name: Install cargo-audit and cargo-vet
+        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        with:
+          tool: cargo-audit@0.22.2,cargo-vet@0.10.3
+
+      - name: Verify Dependabot pull request on ${{ github.sha }}
+        shell: bash
         env:
           RUSTFLAGS: -D warnings
         run: |
+          set -euo pipefail
           cargo check --workspace --all-targets --locked
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo audit -D warnings
+          cargo vet --locked
 
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+  verify-actions:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/github_actions/') &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          tool: cargo-audit
+          persist-credentials: false
 
-      - name: Audit dependencies
-        run: cargo audit -D warnings
+      - name: Verify Dependabot pull request on ${{ github.sha }}
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked out $actual, expected $EXPECTED_SHA" >&2
+            exit 1
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 tools/test-workflow-policy.py
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import pathlib, yaml
+
+          wf_dir = pathlib.Path(".github/workflows")
+          files = sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+          assert files, "no workflow files found"
+          for path in files:
+              data = yaml.safe_load(path.read_text(encoding="utf-8"))
+              assert isinstance(data, dict), f"{path}: not a YAML mapping"
+          print(f"Verified {len(files)} workflow files.")
+          PY
