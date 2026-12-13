@@ -54,10 +54,10 @@ jobs:
           libxkbcommon-dev libwayland-dev libpango1.0-dev libcairo2-dev
           libgl1-mesa-dev libglu1-mesa-dev
 
-      - name: Install cargo-audit and cargo-vet
+      - name: Install cargo-audit
         uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
-          tool: cargo-audit@0.22.2,cargo-vet@0.10.3
+          tool: cargo-audit@0.22.2
 
       - name: Verify Dependabot pull request on ${{ github.sha }}
         shell: bash
@@ -69,7 +69,42 @@ jobs:
           cargo test --workspace --locked
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo audit -D warnings
-          cargo vet --locked
+
+  verify-vet:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/cargo/') &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Confirm checked-out revision matches event SHA
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::Checked out $actual, expected $EXPECTED_SHA" >&2
+            exit 1
+          fi
+
+      - name: Install cargo-vet
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-vet@0.10.3
+
+      - name: Verify cargo-vet on ${{ github.sha }}
+        shell: bash
+        run: cargo vet --locked
 
   verify-actions:
     if: >-
