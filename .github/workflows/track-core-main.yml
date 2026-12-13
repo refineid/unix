@@ -2,14 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 name: track-core-main
 
-# Daily read-only compatibility check against the head of refineid/core main.
-# Advances the core submodule in the ephemeral runner, verifies the workspace
-# still compiles under read-only permissions, and opens/updates a tracking
-# issue if the head of core main breaks this repository. Never holds
-# contents:write or pull-requests:write.
+# Hourly compatibility check and automatic core-submodule bump against
+# refineid/core main. Fast precheck exits in ~2s when core has not moved.
+# Verification runs with read-only permissions; opening and squash-merging
+# the PR runs in a separate job with zero Nix/Cargo execution.
 on:
   schedule:
-    - cron: '15 4 * * *'
+    - cron: '15 * * * *'
   workflow_dispatch:
 
 concurrency:
@@ -27,6 +26,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    outputs:
+      base_sha: ${{ steps.precheck.outputs.base_sha }}
+      moved: ${{ steps.precheck.outputs.moved }}
+      core_sha: ${{ steps.precheck.outputs.core_sha }}
+      short_sha: ${{ steps.precheck.outputs.short_sha }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,25 +38,143 @@ jobs:
           persist-credentials: false
           submodules: true
 
-      - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-
-      - name: Advance core submodule and refresh Cargo.lock in runner workspace
-        run: sh tools/update-core.sh
-
-      - name: Check whether core moved
-        id: moved
+      - name: Fast precheck whether refineid/core main moved
+        id: precheck
         run: |
-          if git diff --quiet; then
+          set -euo pipefail
+          echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          current="$(git ls-tree HEAD core | awk '{print $3}')"
+          upstream="$(git ls-remote https://github.com/refineid/core.git refs/heads/main | awk '{print $1}')"
+          echo "current=$current"
+          echo "upstream=$upstream"
+          if [ -z "$upstream" ]; then
+            echo "::error::Could not resolve refineid/core main" >&2
+            exit 1
+          fi
+          if [ "$current" = "$upstream" ]; then
             echo "moved=no" >> "$GITHUB_OUTPUT"
           else
             echo "moved=yes" >> "$GITHUB_OUTPUT"
+            echo "core_sha=$upstream" >> "$GITHUB_OUTPUT"
+            echo "short_sha=${upstream:0:12}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Check that the tree builds on the moved core
-        if: steps.moved.outputs.moved == 'yes'
+      - name: Install Nix
+        if: steps.precheck.outputs.moved == 'yes'
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Advance core submodule and refresh Cargo.lock
+        if: steps.precheck.outputs.moved == 'yes'
+        env:
+          TARGET_SHA: ${{ steps.precheck.outputs.core_sha }}
         run: |
-          nix develop path:. --no-update-lock-file -c cargo check --workspace --all-targets --locked
+          set -euo pipefail
+          git -C core fetch --quiet origin main
+          git -C core checkout --quiet "$TARGET_SHA"
+          nix develop path:. --no-update-lock-file -c sh -c 'cargo update --quiet --workspace'
+          actual="$(git -C core rev-parse HEAD)"
+          if [ "$actual" != "$TARGET_SHA" ]; then
+            echo "::error::core checked out $actual, expected $TARGET_SHA" >&2
+            exit 1
+          fi
+
+      - name: Verify build and flake checks on moved core
+        if: steps.precheck.outputs.moved == 'yes'
+        run: |
+          set -euo pipefail
+          nix flake check path:. --no-update-lock-file --fallback -L
+          nix build path:. --no-update-lock-file --no-link --fallback -L
+
+      - name: Stage verified core update artifact
+        if: steps.precheck.outputs.moved == 'yes'
+        env:
+          TARGET_SHA: ${{ steps.precheck.outputs.core_sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p .core-update-artifact
+          printf '%s\n' "$TARGET_SHA" > .core-update-artifact/core-sha.txt
+          cp Cargo.lock .core-update-artifact/Cargo.lock
+
+      - name: Upload verified core update artifact
+        if: steps.precheck.outputs.moved == 'yes'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-update
+          path: .core-update-artifact
+          if-no-files-found: error
+
+  update-main:
+    name: Merge verified core submodule update
+    needs: check
+    if: needs.check.outputs.moved == 'yes'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      # Runs zero Nix or Cargo code while holding write permissions.
+      - name: Check out main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: true
+
+      - name: Download verified core update artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: core-update
+          path: .core-update-artifact
+
+      - name: Open and squash-merge core update pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ needs.check.outputs.base_sha }}
+          EXPECTED_SHA: ${{ needs.check.outputs.core_sha }}
+          SHORT_SHA: ${{ needs.check.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
+            echo "main advanced since check started; deferring to next run"
+            exit 0
+          fi
+          sha="$(tr -d '[:space:]' < .core-update-artifact/core-sha.txt)"
+          if [ "$sha" != "$EXPECTED_SHA" ] || ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+            echo "::error::Invalid core SHA in artifact: $sha" >&2
+            exit 1
+          fi
+          current="$(git ls-tree HEAD core | awk '{print $3}')"
+          if [ "$current" = "$sha" ]; then
+            echo "core is already at $sha"
+            exit 0
+          fi
+          git update-index --cacheinfo "160000,$sha,core"
+          cp .core-update-artifact/Cargo.lock Cargo.lock
+          rm -rf .core-update-artifact
+          git add Cargo.lock
+          unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^(core|Cargo\.lock)$' || true)"
+          if [ -n "$unexpected" ]; then
+            echo "::error::Unexpected files in update-main workspace: $unexpected" >&2
+            exit 1
+          fi
+          branch="track-core-main/${SHORT_SHA}"
+          title="Update core submodule to ${SHORT_SHA}"
+          git config user.name "Petri Koistinen"
+          git config user.email "petri.koistinen@refineid.fi"
+          git checkout -b "$branch"
+          git commit -m "$title"
+          git push --force-with-lease -u origin "$branch"
+          pr_url="$(gh pr list --head "$branch" --state open --json url --jq '.[0].url')"
+          if [ -z "$pr_url" ]; then
+            pr_url="$(gh pr create --base main --head "$branch" --title "$title" --body "Automated verified update of \`core\` submodule to \`${sha}\`.")"
+          fi
+          head_sha="$(git rev-parse HEAD)"
+          gh pr merge "$pr_url" --squash --delete-branch --match-head-commit "$head_sha" --subject "$title" --body ""
+          number="$(gh issue list --label core-tracking --state open --json number --jq '.[0].number')"
+          if [ -n "$number" ]; then
+            gh issue close "$number" --comment "Resolved by ${pr_url} (core updated to \`${SHORT_SHA}\`)."
+          fi
 
   report:
     name: Report a core main incompatibility
@@ -72,7 +194,7 @@ jobs:
           number=$(gh issue list --label core-tracking --state open --json number --jq '.[0].number')
           if [ -z "$number" ]; then
             gh issue create --title 'The head of refineid/core main does not build here' --label core-tracking --assignee "$MAINTAINER" \
-              --body "The daily compatibility check against the head of refineid/core main failed. See the run: $RUN_URL"
+              --body "The hourly compatibility check against the head of refineid/core main failed. See the run: $RUN_URL"
           else
             gh issue comment "$number" --body "Still not building on the head of core main: $RUN_URL"
           fi
