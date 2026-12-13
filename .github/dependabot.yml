@@ -3,14 +3,16 @@ updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
-      interval: cron
-      cronjob: "25 */6 * * *"
+      interval: daily
+      time: "03:25"
+      timezone: "UTC"
     cooldown:
       default-days: 7
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: cron
-      cronjob: "25 */6 * * *"
+      interval: daily
+      time: "03:25"
+      timezone: "UTC"
     cooldown:
       default-days: 7
