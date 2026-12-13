@@ -25,7 +25,7 @@ env:
   MAINTAINER: petri-koistinen-refineid
   RULES_JSON: >-
     [
-      {"prefix": "dependabot/cargo/", "workflow": "dependabot-verify.yml", "job": "verify"},
+      {"prefix": "dependabot/cargo/", "workflow": "dependabot-verify.yml", "job": "verify", "vet_job": "verify-vet"},
       {"prefix": "dependabot/github_actions/", "workflow": "dependabot-verify.yml", "job": "verify-actions"}
     ]
   ALLOWED_FILE_PATTERNS: '^(?:.*/)?Cargo\.(?:toml|lock)$'
@@ -222,18 +222,35 @@ jobs:
                   f"repos/{REPO}/actions/runs/{latest['id']}/jobs?filter=latest",
                   item_key="jobs",
               )
+              vet_job_name = rule.get("vet_job")
+              non_vet_failed = [
+                  (j["name"], j.get("html_url") or latest.get("html_url") or RUN_URL)
+                  for j in jobs
+                  if j.get("name") != vet_job_name and j.get("conclusion") in FAIL_CONCLUSIONS
+              ]
+              if non_vet_failed:
+                  return "failed", latest, non_vet_failed
               matching_jobs = [j for j in jobs if j.get("name") == rule["job"]]
               if not matching_jobs:
                   return "missing", latest, []
               job = max(matching_jobs, key=lambda j: j.get("id", 0))
               if job.get("status") != "completed":
                   return "pending", latest, []
-              conclusion = job.get("conclusion")
-              if conclusion == "success":
-                  return "success", latest, []
-              if conclusion in FAIL_CONCLUSIONS:
-                  return "failed", latest, [(job["name"], job.get("html_url") or latest.get("html_url") or RUN_URL)]
-              return "other", latest, []
+              if job.get("conclusion") != "success":
+                  return "other", latest, []
+              if vet_job_name:
+                  vet_jobs = [j for j in jobs if j.get("name") == vet_job_name]
+                  if not vet_jobs:
+                      return "missing", latest, []
+                  vet_job = max(vet_jobs, key=lambda j: j.get("id", 0))
+                  if vet_job.get("status") != "completed":
+                      return "pending", latest, []
+                  vet_conclusion = vet_job.get("conclusion")
+                  if vet_conclusion in FAIL_CONCLUSIONS:
+                      return "unvetted", latest, []
+                  if vet_conclusion != "success":
+                      return "other", latest, []
+              return "success", latest, []
 
 
           def check_other_commit_failures(head_sha):
@@ -257,6 +274,7 @@ jobs:
                   "Dependabot update failed verification and needs manual intervention",
               )
               remove_label_quietly(pr_number, "ready-to-merge")
+              remove_label_quietly(pr_number, "waiting-for-vet")
               run_gh(
                   [
                       "pr",
@@ -277,6 +295,26 @@ jobs:
                   f"`{head_sha[:12]}` and was not auto-merged:\n\n" + "\n".join(lines)
               )
               post_once(pr_number, marker, body)
+
+
+          def mark_waiting_for_vet(pr_number):
+              ensure_label(
+                  "waiting-for-vet",
+                  "BFD4F2",
+                  "Dependabot update passed build checks and is waiting for upstream cargo-vet audits",
+              )
+              remove_label_quietly(pr_number, "dependency-breaking")
+              run_gh(
+                  [
+                      "pr",
+                      "edit",
+                      str(pr_number),
+                      "--repo",
+                      REPO,
+                      "--add-label",
+                      "waiting-for-vet",
+                  ]
+              )
 
 
           def mark_workflow_ready(pr_number, head_sha):
@@ -357,6 +395,10 @@ jobs:
                   print(f"  escalate #{number}: failed checks {[n for n, _ in all_failed]}")
                   escalate_breaking(number, head_sha, all_failed)
                   return "escalated"
+              if state == "unvetted":
+                  print(f"  wait #{number}: build passed but crate is not yet vetted by upstream registries")
+                  mark_waiting_for_vet(number)
+                  return "unvetted"
               if state != "success" or run is None:
                   print(f"  skip #{number}: required check '{rule['job']}' has state '{state}'")
                   return "skipped"
@@ -403,6 +445,7 @@ jobs:
                   return "pending"
 
               remove_label_quietly(number, "dependency-breaking")
+              remove_label_quietly(number, "waiting-for-vet")
               subject = sanitize_subject(title, number)
               merge_res = run_gh(
                   [
