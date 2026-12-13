@@ -129,4 +129,9 @@ jobs:
             pr_url="$(gh pr create --base main --head "$branch" --title "$title" --body "Automated weekly refresh of \`supply-chain/imports.lock\` from configured upstream audit registries.")"
           fi
           head_sha="$(git rev-parse HEAD)"
-          gh pr merge "$pr_url" --squash --delete-branch --match-head-commit "$head_sha" --subject "$title" --body ""
+          pr_num="${pr_url##*/}"
+          gh api -X PUT "repos/${GH_REPO}/pulls/${pr_num}/merge" \
+            -f merge_method=squash \
+            -f sha="$head_sha" \
+            -f commit_title="${title} (#${pr_num})" \
+            -f commit_message=""

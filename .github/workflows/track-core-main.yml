@@ -172,7 +172,12 @@ jobs:
             pr_url="$(gh pr create --base main --head "$branch" --title "$title" --body "Automated verified update of \`core\` submodule to \`${sha}\`.")"
           fi
           head_sha="$(git rev-parse HEAD)"
-          gh pr merge "$pr_url" --squash --delete-branch --match-head-commit "$head_sha" --subject "$title" --body ""
+          pr_num="${pr_url##*/}"
+          gh api -X PUT "repos/${GH_REPO}/pulls/${pr_num}/merge" \
+            -f merge_method=squash \
+            -f sha="$head_sha" \
+            -f commit_title="${title} (#${pr_num})" \
+            -f commit_message=""
           number="$(gh issue list --label core-tracking --state open --json number --jq '.[0].number')"
           if [ -n "$number" ]; then
             gh issue close "$number" --comment "Resolved by ${pr_url} (core updated to \`${SHORT_SHA}\`)."
