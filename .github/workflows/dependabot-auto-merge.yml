@@ -52,7 +52,6 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
-          import datetime
           import json
           import os
           import re
@@ -112,10 +111,6 @@ jobs:
                       break
                   page += 1
               return items
-
-
-          def parse_iso8601(value):
-              return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
           def ensure_label(name, color, description):
@@ -205,14 +200,6 @@ jobs:
                   if (commit.get("author") or {}).get("login") != "dependabot[bot]":
                       return False
               return True
-
-
-          def main_head_info():
-              ref = api_json(f"repos/{REPO}/git/ref/heads/main")
-              sha = ref["object"]["sha"]
-              commit = api_json(f"repos/{REPO}/commits/{sha}")
-              date_str = ((commit.get("commit") or {}).get("committer") or {}).get("date")
-              return sha, parse_iso8601(date_str)
 
 
           def verify_trusted_workflow_run(rule, head_sha):
@@ -321,13 +308,8 @@ jobs:
               post_once(pr_number, marker, body)
 
 
-          def request_rebase(pr_number, head_sha, main_sha):
-              marker = f"<!-- dependabot-rebase:{head_sha[:12]}:{main_sha[:12]} -->"
-              return post_once(pr_number, marker, "@dependabot rebase")
-
-
           def fetch_mergeable_pr(pr_number):
-              for _ in range(4):
+              for _ in range(6):
                   detail = api_json(f"repos/{REPO}/pulls/{pr_number}")
                   if detail.get("mergeable") is not None:
                       return detail
@@ -344,22 +326,6 @@ jobs:
               return paths
 
 
-          def is_run_fresh_for_main(run, detail, main_sha, main_date):
-              run_created = parse_iso8601(run["created_at"])
-              if run_created < main_date:
-                  return False
-              merge_sha = detail.get("merge_commit_sha")
-              if merge_sha:
-                  try:
-                      mc = api_json(f"repos/{REPO}/commits/{merge_sha}")
-                      parents = [p.get("sha") for p in mc.get("parents") or []]
-                      if parents and parents[0] != main_sha:
-                          return False
-                  except SystemExit:
-                      return False
-              return True
-
-
           def sanitize_subject(title, number):
               clean = " ".join(title.split())
               if TRAILER_RE.search(clean):
@@ -367,7 +333,7 @@ jobs:
               return f"{clean} (#{number})"
 
 
-          def process_pr(pr, main_sha, main_date, allow_rebase=True):
+          def process_pr(pr):
               number = pr["number"]
               head_sha = pr["head"]["sha"]
               title = pr["title"]
@@ -405,10 +371,12 @@ jobs:
                   detail = fetch_mergeable_pr(number)
                   if (detail.get("head") or {}).get("sha") != head_sha:
                       return "skipped"
-                  if detail.get("mergeable") is False:
-                      if allow_rebase:
-                          request_rebase(number, head_sha, main_sha)
-                      return "rebased"
+                  if detail.get("mergeable") is False or detail.get("mergeable_state") == "dirty":
+                      print(f"  wait #{number}: merge conflict; waiting for Dependabot automatic rebase")
+                      return "conflicted"
+                  if detail.get("mergeable") is not True:
+                      print(f"  wait #{number}: mergeability still pending")
+                      return "pending"
                   print(f"  ready #{number}: verified workflow-only update")
                   mark_workflow_ready(number, head_sha)
                   return "workflow-ready"
@@ -424,19 +392,15 @@ jobs:
               if (detail.get("head") or {}).get("sha") != head_sha:
                   print(f"  skip #{number}: head moved during evaluation")
                   return "skipped"
-              if detail.get("mergeable") is False:
-                  if allow_rebase:
-                      print(f"  rebase #{number}: merge conflict; requesting @dependabot rebase")
-                      request_rebase(number, head_sha, main_sha)
-                      return "rebased"
-                  return "skipped"
-
-              if not is_run_fresh_for_main(run, detail, main_sha, main_date):
-                  if allow_rebase:
-                      print(f"  rebase #{number}: main moved since verification; requesting rebase")
-                      request_rebase(number, head_sha, main_sha)
-                      return "rebased"
-                  return "skipped"
+              if detail.get("mergeable") is False or detail.get("mergeable_state") == "dirty":
+                  print(f"  wait #{number}: merge conflict; waiting for Dependabot automatic rebase")
+                  return "conflicted"
+              if detail.get("mergeable") is not True or detail.get("mergeable_state") not in {"clean", "has_hooks"}:
+                  print(
+                      f"  wait #{number}: mergeable={detail.get('mergeable')} "
+                      f"state={detail.get('mergeable_state')}"
+                  )
+                  return "pending"
 
               remove_label_quietly(number, "dependency-breaking")
               subject = sanitize_subject(title, number)
@@ -464,46 +428,25 @@ jobs:
 
               stderr = (merge_res.stderr or "").strip()
               refreshed = fetch_mergeable_pr(number)
-              if refreshed.get("mergeable") is False and allow_rebase:
-                  print(f"  rebase #{number}: merge conflict after race; requesting rebase")
-                  request_rebase(number, head_sha, main_sha)
-                  return "rebased"
+              if refreshed.get("mergeable") is False or refreshed.get("mergeable_state") == "dirty":
+                  print(f"  wait #{number}: merge conflict after race; waiting for Dependabot automatic rebase")
+                  return "conflicted"
               print(f"  ERROR: could not merge #{number}: {stderr}", file=sys.stderr)
               raise SystemExit(1)
 
 
-          main_sha, main_date = main_head_info()
           open_prs = [
               pr
               for pr in api_paginated_list(f"repos/{REPO}/pulls?state=open&base=main")
               if is_trusted_dependabot_pr(pr)
           ]
-          open_prs.sort(key=lambda pr: pr["number"])
+          open_prs.sort(
+              key=lambda pr: (
+                  0 if (EVENT_NAME == "workflow_run" and pr["head"]["sha"] == RUN_HEAD_SHA) else 1,
+                  pr["number"],
+              )
+          )
 
-          if EVENT_NAME == "workflow_run":
-              primary = [pr for pr in open_prs if pr["head"]["sha"] == RUN_HEAD_SHA]
-              merged_any = False
-              for pr in primary:
-                  if process_pr(pr, main_sha, main_date) == "merged":
-                      merged_any = True
-              if merged_any:
-                  # Trigger rebase on the next stale/conflicted Dependabot PR (one at a time).
-                  new_main_sha, new_main_date = main_head_info()
-                  remaining = [
-                      pr
-                      for pr in api_paginated_list(f"repos/{REPO}/pulls?state=open&base=main")
-                      if is_trusted_dependabot_pr(pr)
-                  ]
-                  remaining.sort(key=lambda pr: pr["number"])
-                  for pr in remaining:
-                      outcome = process_pr(pr, new_main_sha, new_main_date)
-                      if outcome in {"merged", "rebased"}:
-                          break
-          else:
-              for pr in open_prs:
-                  main_sha, main_date = main_head_info()
-                  outcome = process_pr(pr, main_sha, main_date)
-                  if outcome == "rebased":
-                      # Let one rebase run through CI to avoid canceling concurrent runs.
-                      continue
+          for pr in open_prs:
+              process_pr(pr)
           PY
