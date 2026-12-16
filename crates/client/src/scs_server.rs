@@ -81,6 +81,12 @@ impl ConnectionLimiter {
             }
         }
     }
+
+    /// Number of currently occupied worker slots.
+    #[cfg(test)]
+    fn active(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
 }
 
 /// RAII guard releasing a connection slot on drop.
@@ -186,6 +192,19 @@ fn run_listener_with_cap(
     max_concurrent: usize,
 ) -> std::process::ExitCode {
     let limiter = ConnectionLimiter::new(max_concurrent);
+    run_listener_with_limiter(listener, config, backend, manager, verbose, limit, &limiter)
+}
+
+/// Accept loop using an explicit [`ConnectionLimiter`].
+fn run_listener_with_limiter(
+    listener: &TcpListener,
+    config: &Arc<rustls::ServerConfig>,
+    backend: &dyn SigningBackend,
+    manager: &TransactionManager,
+    verbose: bool,
+    limit: Option<u64>,
+    limiter: &ConnectionLimiter,
+) -> std::process::ExitCode {
     let mut accepted_count = 0_u64;
     std::thread::scope(|scope| {
         loop {
@@ -328,7 +347,7 @@ fn server_config(
 
 #[cfg(test)]
 mod tests {
-    use super::{run_listener, run_listener_with_cap, server_config};
+    use super::{ConnectionLimiter, run_listener, run_listener_with_limiter, server_config};
     use crate::test_util::{TestResult, check_true};
     use refineid_scs::{BackendFailure, KeyAlgorithm, SignPurpose, SignRequest, SigningBackend};
     use std::io::{Read as _, Write as _};
@@ -588,21 +607,23 @@ mod tests {
         let manager = refineid_scs::TransactionManager::new();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
-        std::thread::scope(|scope| -> Result<(), Box<dyn core::error::Error>> {
-            const CAP_TEST_ACCEPTED_LIMIT: u64 = 3;
-            const CAP_TEST_CONCURRENCY: usize = 1;
-            const PROBE_TIMEOUT_SECS: u64 = 2;
-            const PROBE_BUFFER_LEN: usize = 16;
+        const CAP_TEST_ACCEPTED_LIMIT: u64 = 3;
+        const CAP_TEST_CONCURRENCY: usize = 1;
+        const PROBE_TIMEOUT_SECS: u64 = 2;
+        const PROBE_BUFFER_LEN: usize = 16;
+        const SLOT_RELEASE_POLL_MS: u64 = 5;
 
+        let limiter = ConnectionLimiter::new(CAP_TEST_CONCURRENCY);
+        std::thread::scope(|scope| -> Result<(), Box<dyn core::error::Error>> {
             let server = scope.spawn(|| {
-                run_listener_with_cap(
+                run_listener_with_limiter(
                     &listener,
                     &config,
                     &backend,
                     &manager,
                     false,
                     Some(CAP_TEST_ACCEPTED_LIMIT),
-                    CAP_TEST_CONCURRENCY,
+                    &limiter,
                 )
             });
             let provider = rustls::crypto::aws_lc_rs::default_provider();
@@ -635,13 +656,20 @@ mod tests {
             let closed = matches!(read_res, Ok(0) | Err(_));
             check_true(closed, "excess connection is closed without spawning")?;
 
-            // Finish client 1 so the slot is released.
+            // Finish client 1 and wait for its worker thread to release the slot.
             tls1.write_all(b"Content-Length: 0\r\n\r\n")?;
             tls1.flush()?;
             let mut answer1 = Vec::new();
             tls1.read_to_end(&mut answer1)?;
             let text1 = core::str::from_utf8(&answer1)?;
             check_true(text1.starts_with("HTTP/1.1 200 OK\r\n"), "client 1 ok")?;
+            drop(sock1);
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(PROBE_TIMEOUT_SECS);
+            while limiter.active() != 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(SLOT_RELEASE_POLL_MS));
+            }
+            check_true(limiter.active() == 0, "worker slot released after client 1")?;
 
             // Client 3 now succeeds after the slot is freed.
             let mut conn3 = rustls::ClientConnection::new(client_config, name)?;
