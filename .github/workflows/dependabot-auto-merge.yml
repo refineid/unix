@@ -326,10 +326,11 @@ jobs:
 
 
           def mark_workflow_ready(pr_number, head_sha):
+              del head_sha
               ensure_label(
                   "ready-to-merge",
                   "0E8A16",
-                  "Verified Dependabot workflow update ready for one-click merge",
+                  "Verified Dependabot workflow update ready for controller auto-merge",
               )
               remove_label_quietly(pr_number, "dependency-breaking")
               run_gh(
@@ -341,17 +342,8 @@ jobs:
                       REPO,
                       "--add-label",
                       "ready-to-merge",
-                      "--add-assignee",
-                      MAINTAINER,
                   ]
               )
-              marker = f"<!-- dependabot-workflow-ready:{head_sha[:12]} -->"
-              body = (
-                  f"@{MAINTAINER} verification passed at `{head_sha[:12]}`. "
-                  "GitHub restricts `GITHUB_TOKEN` from merging `.github/workflows/` "
-                  "changes, so this update is ready for a one-click squash merge."
-              )
-              post_once(pr_number, marker, body)
 
 
           def fetch_mergeable_pr(pr_number):

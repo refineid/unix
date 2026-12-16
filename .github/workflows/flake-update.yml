@@ -9,7 +9,7 @@ name: flake-update
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 4 * * *'
+    - cron: '0 4 * * 5'
 
 concurrency:
   group: ${{ github.workflow }}
@@ -24,12 +24,16 @@ jobs:
     permissions:
       contents: read
     outputs:
+      base_sha: ${{ steps.base.outputs.sha }}
       changed: ${{ steps.changed.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           submodules: true
+      - name: Record base commit
+        id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
       - name: Update the lock
         run: nix flake update --flake path:.
@@ -73,10 +77,17 @@ jobs:
         with:
           name: flake-lock
           path: .
-      - name: Commit flake.lock and open pull request
+      - name: Commit flake.lock and squash-merge pull request
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE_SHA: ${{ needs.check.outputs.base_sha }}
         run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
+            echo "main advanced since flake check started; deferring to next run"
+            exit 0
+          fi
           jq empty flake.lock
           unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^flake\.lock$' || true)"
           if [ -n "$unexpected" ]; then
@@ -85,10 +96,19 @@ jobs:
           fi
           body="$(jq -r '.nodes | to_entries[] | select(.value.locked.rev) | "\(.key): \(.value.locked.rev[0:10]) (\(.value.locked.lastModified | todate))"' flake.lock)"
           branch="flake-update/$(date -u +%Y%m%d-%H%M)"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          title="Update flake.lock"
+          git config user.name "Petri Koistinen"
+          git config user.email "petri.koistinen@refineid.fi"
           git checkout -b "$branch"
           git add flake.lock
-          git commit -m "Update flake.lock"
+          git commit -m "$title"
           git push -u origin "$branch"
-          gh pr create --base main --head "$branch" --title "Update flake.lock" --body "$body"
+          pr_url="$(gh pr create --base main --head "$branch" --title "$title" --body "$body")"
+          head_sha="$(git rev-parse HEAD)"
+          pr_num="${pr_url##*/}"
+          gh api -X PUT "repos/${GH_REPO}/pulls/${pr_num}/merge" \
+            -f merge_method=squash \
+            -f sha="$head_sha" \
+            -f commit_title="${title} (#${pr_num})" \
+            -f commit_message=""
+          git push origin --delete "$branch" || true
