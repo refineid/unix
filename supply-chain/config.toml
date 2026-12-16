@@ -20,15 +20,7 @@ url = "https://raw.githubusercontent.com/divviup/libprio-rs/main/supply-chain/au
 url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 
 [[exemptions.aead]]
-version = "0.5.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.aead]]
 version = "0.6.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.aes]]
-version = "0.8.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.aes]]
@@ -152,10 +144,6 @@ version = "0.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.cpufeatures]]
-version = "0.2.17"
-criteria = "safe-to-deploy"
-
-[[exemptions.cpufeatures]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
 
@@ -177,10 +165,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.crypto-bigint]]
 version = "0.7.12"
-criteria = "safe-to-deploy"
-
-[[exemptions.crypto-common]]
-version = "0.1.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.crypto-common]]
@@ -301,10 +285,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.gdk4-sys]]
 version = "0.11.5"
-criteria = "safe-to-deploy"
-
-[[exemptions.generic-array]]
-version = "0.14.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.getrandom]]
@@ -440,10 +420,6 @@ version = "2.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.inout]]
-version = "0.1.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.inout]]
 version = "0.2.6"
 criteria = "safe-to-deploy"
 
@@ -541,10 +517,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.once_cell]]
 version = "1.21.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.opaque-debug]]
-version = "0.3.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.openssl-probe]]
@@ -884,10 +856,6 @@ version = "1.0.27"
 criteria = "safe-to-deploy"
 
 [[exemptions.universal-hash]]
-version = "0.5.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.universal-hash]]
 version = "0.6.1"
 criteria = "safe-to-deploy"
 
@@ -901,10 +869,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.version-compare]]
 version = "0.2.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.version_check]]
-version = "0.9.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.walkdir]]
