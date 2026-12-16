@@ -250,6 +250,14 @@ jobs:
                       return "unvetted", latest, []
                   if vet_conclusion != "success":
                       return "other", latest, []
+                  vet_steps = vet_job.get("steps") or []
+                  vet_marker_steps = [
+                      s for s in vet_steps
+                      if str(s.get("name") or "").startswith("Verify Dependabot pull request on ")
+                      or str(s.get("name") or "").startswith("Verify cargo-vet on ")
+                  ]
+                  if not vet_marker_steps or not any(s.get("conclusion") == "success" for s in vet_marker_steps):
+                      return "unvetted", latest, []
               return "success", latest, []
 
 
