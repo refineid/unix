@@ -55,13 +55,15 @@ let
       filter =
         path: type:
         let
+          rel = lib.removePrefix "${toString ../.}/" path;
           base = baseNameOf path;
         in
         base != "target"
-        && base != "result"
+        && rel != "result"
+        && !(type == "symlink" && lib.hasPrefix "result-" rel)
         && base != ".git"
-        && base != "nix"
-        && base != "Documentation"
+        && rel != "nix"
+        && rel != "Documentation"
         && !lib.hasSuffix ".md" base;
     };
 
