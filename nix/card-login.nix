@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # Card login: pam_pkcs11 (OpenSC project) over the RefineID PKCS#11
 # module, for console login, the display managers that stack on
 # `login`, sudo, the KDE lock screen and GDM's smartcard flow.

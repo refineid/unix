@@ -1,3 +1,6 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+
 {
   description = "RefineID -- open-source FINEID and Estonian eID middleware for Unix";
 

@@ -1,3 +1,6 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+
 import json, os, socket, subprocess, sys, time
 
 # Stop existing firefox

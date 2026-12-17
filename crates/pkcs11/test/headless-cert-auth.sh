@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 #
 # Headless cert-auth comparator -- drives a TLS client-cert-gated
 # host via NSS's `tstclnt` against one or two refineid-pkcs11

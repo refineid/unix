@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 """
 Drive Firefox to log in to Suomi.fi using RefineID PKCS#11 module via Marionette.
 

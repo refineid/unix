@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # NixOS module: everything a FINEID / Estonian eID card user needs, in one option.
 #
 #   programs.refineid.enable = true;

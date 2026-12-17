@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # RefineID package: the refineid CLI, the RefineID GUI, and the
 # PKCS#11 module, built from this source tree with the pinned Rust
 # toolchain supplied through craneLib by both entry points.

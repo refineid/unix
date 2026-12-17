@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # pam_pkcs11 from the OpenSC project: the PAM module that logs a user in
 # with a certificate and key on a PKCS#11 token. Built against OpenSSL,
 # without debug code, LDAP, cURL, PC/SC event tools or HTML

@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # Non-flake entry point: nix-build builds the RefineID package with
 # the nixpkgs on NIX_PATH. Both entry points use the Crane and Rust
 # overlay revisions pinned in flake.lock and the workspace toolchain.

@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # Both Nix entry points use the Rust version and components selected
 # by rust-toolchain.toml, independently of the host nixpkgs compiler.
 {

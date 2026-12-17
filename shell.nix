@@ -1,3 +1,5 @@
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 # Non-flake development shell: nix-shell gives a toolchain and every
 # build/runtime dependency for `cargo build` in this tree.
 {

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright 2026 Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
 """
 Drive Firefox authentication to https://card.refineid.fi or https://www.suomi.fi
 using Marionette + ydotool (Wayland virtual keyboard input).
