@@ -24,6 +24,7 @@ fi
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-documentation-gate.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-workflow-policy.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-push-scope.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-version-stamp.py"
 if command -v shellcheck > /dev/null 2>&1; then
     shellcheck -s sh "$root/git/hook/"* "$root/tools/"*.sh
 fi

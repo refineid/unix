@@ -71,6 +71,7 @@ jobs:
           set -euo pipefail
           git -C core fetch --quiet origin main
           git -C core checkout --quiet "$TARGET_SHA"
+          ./tools/version-stamp.sh
           nix develop path:. --no-update-lock-file -c sh -c 'cargo update --quiet --workspace'
           actual="$(git -C core rev-parse HEAD)"
           if [ "$actual" != "$TARGET_SHA" ]; then
@@ -95,6 +96,7 @@ jobs:
           rm -rf "$ARTIFACT_DIR"
           mkdir -p "$ARTIFACT_DIR"
           printf '%s\n' "$TARGET_SHA" > "$ARTIFACT_DIR/core-sha.txt"
+          cp Cargo.toml "$ARTIFACT_DIR/Cargo.toml"
           cp Cargo.lock "$ARTIFACT_DIR/Cargo.lock"
 
       - name: Upload verified core update artifact
@@ -153,9 +155,10 @@ jobs:
             exit 0
           fi
           git update-index --cacheinfo "160000,$sha,core"
+          cp "$ARTIFACT_DIR/Cargo.toml" Cargo.toml
           cp "$ARTIFACT_DIR/Cargo.lock" Cargo.lock
-          git add Cargo.lock
-          unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^(core|Cargo\.lock)$' || true)"
+          git add Cargo.toml Cargo.lock
+          unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^(core|Cargo\.(toml|lock))$' || true)"
           if [ -n "$unexpected" ]; then
             echo "::error::Unexpected files in update-main workspace: $unexpected" >&2
             exit 1
