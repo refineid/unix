@@ -18,5 +18,6 @@ if command -v brew > /dev/null 2>&1; then
     fi
 fi
 
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/check-spdx-headers.py" --staged
 sh "$root/tools/run-source-checks.sh"
 echo "pre-commit gates passed"
