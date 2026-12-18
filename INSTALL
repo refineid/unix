@@ -89,15 +89,23 @@ sudo apt purge refineid
 
 ## 2. NixOS
 
-### 2a. Automated Deployment
+### 2a. Native SHA-256 Git + RefineID (One Command)
+Enable native SHA-256 Git support (Nix `2.37.0pre` + `fetchgit`/`fetchFromGitHub`/`nix-prefetch-git` overlay) and install RefineID directly from `git+https://github.com/refineid/unix?submodules=1`:
+```sh
+script/enable-nixos-sha256.sh [TARGET]
+# or on a fresh NixOS host without a checkout:
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/refineid/unix/main/script/enable-nixos-sha256.sh -o /tmp/enable-nixos-sha256.sh && sudo sh /tmp/enable-nixos-sha256.sh
+```
+
+### 2b. Automated Deployment
 Deploy and verify RefineID on a target NixOS system (locally or over SSH, defaults to `root@nixos`):
 ```sh
 script/deploy-nixos.sh [TARGET]
 # or: make deploy-nixos [TARGET=root@nixos]
 ```
-The script automatically configures `/etc/nixos/configuration.nix` if RefineID is not yet enabled, rebuilds the system, verifies the CLI, GUI, and `pcscd` daemon, and checks the Firefox enterprise policy.
+The script rebuilds directly from GitHub on native SHA-256 hosts (or syncs `/etc/nixos/refineid-unix` via `path:` on stock SHA-1 Nix), verifies the CLI, GUI, and `pcscd` daemon, and checks the Firefox enterprise policy.
 
-### 2b. Declarative Configuration
+### 2c. Declarative Configuration (Stock SHA-1 Nix)
 Clone the repository with its `core/` submodule (`refineid/unix` is a SHA-256 Git repository, so Nix evaluates it via `path:` rather than `git+https://`):
 ```sh
 sudo git clone --recurse-submodules https://github.com/refineid/unix.git /etc/nixos/refineid-unix
