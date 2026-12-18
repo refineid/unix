@@ -27,14 +27,19 @@ script/deploy-nixos.sh [TARGET]
 
 `TARGET` defaults to `root@nixos` if reachable via SSH, or `local` if running directly on a NixOS host.
 
-If RefineID is not yet configured in `/etc/nixos/configuration.nix`, `deploy-nixos.sh` automatically adds the RefineID flake module and enables `programs.refineid.enable = true`. It then triggers the rebuild, verifies the CLI, GUI, and `pcscd` smart-card service, verifies the Firefox enterprise policy, and refreshes desktop panels.
+If RefineID is not yet configured in `/etc/nixos/configuration.nix`, `deploy-nixos.sh` clones the repository with its `core/` submodule into `/etc/nixos/refineid-unix`, adds the RefineID flake module via `path:/etc/nixos/refineid-unix`, and enables `programs.refineid.enable = true`. It then triggers the rebuild, verifies the CLI, GUI, and `pcscd` smart-card service, verifies the Firefox enterprise policy, and refreshes desktop panels.
 
 ## Fresh machine, one command (direct console)
+
+Because `refineid/unix` is a SHA-256 Git repository and Nix's built-in
+`git+https://` and `github:` flake fetchers only support SHA-1 Git
+repositories, clone the repository with `git` (including the `core/`
+submodule) and evaluate the flake via `path:`.
 
 When standing directly at a fresh NixOS machine's root console without this repository checked out:
 
 ```sh
-sed -i -e "s|^\(\s*\)\./hardware-configuration\.nix|&\n\1((builtins.getFlake \"git+https://github.com/refineid/unix?submodules=1\").nixosModules.default)|" -e "s|^}\$|  programs.git.enable = true;\n  programs.refineid.enable = true;\n  nix.settings = { experimental-features = [ \"nix-command\" \"flakes\" ]; keep-outputs = true; };\n}|" /etc/nixos/configuration.nix && NIX_CONFIG="experimental-features = nix-command flakes" nix-shell -p git --run "nixos-rebuild switch"
+nix-shell -p git --run "git clone --recurse-submodules https://github.com/refineid/unix.git /etc/nixos/refineid-unix" && sed -i -e "s|^\(\s*\)\./hardware-configuration\.nix|&\n\1((builtins.getFlake \"path:/etc/nixos/refineid-unix\").nixosModules.default)|" -e "s|^}\$|  programs.git.enable = true;\n  programs.refineid.enable = true;\n  nix.settings = { experimental-features = [ \"nix-command\" \"flakes\" ]; keep-outputs = true; };\n}|" /etc/nixos/configuration.nix && NIX_CONFIG="experimental-features = nix-command flakes" nixos-rebuild switch
 ```
 
 It expects the generated configuration: an `imports` list with
@@ -44,7 +49,7 @@ The result is this configuration:
 ```nix
   imports = [
     ./hardware-configuration.nix
-    ((builtins.getFlake "git+https://github.com/refineid/unix?submodules=1").nixosModules.default)
+    ((builtins.getFlake "path:/etc/nixos/refineid-unix").nixosModules.default)
   ];
   programs.git.enable = true;
   programs.refineid.enable = true;
@@ -56,12 +61,12 @@ The result is this configuration:
   };
 ```
 
-Flakes and `git` are needed while the configuration is evaluated, before
-the configuration can provide them, so the first rebuild gets flakes
-from `NIX_CONFIG` and `git` from `nix-shell`. Every later rebuild is a
-plain `sudo nixos-rebuild switch`. Using `git+https://...?submodules=1`
-checks out the pinned `core/` Git submodule alongside this repository
-(`github:` tarball URLs do not include Git submodules).
+Flakes are needed while the configuration is evaluated, before the
+configuration can enable them, so the first rebuild passes
+`NIX_CONFIG` and fetches the clone via `nix-shell -p git`. Every later
+rebuild is a plain `sudo nixos-rebuild switch`. Using
+`git clone --recurse-submodules` checks out the pinned `core/` Git
+submodule alongside this repository.
 
 Browser card login needs `programs.firefox.enable = true;` -- already
 present in the generated `configuration.nix` of a graphical install,
@@ -74,11 +79,13 @@ Firefox and Chromium card login. Plug in a reader and run `refineid card`.
 
 ## Updating
 
-The install follows the repository's main branch; updating is another
-rebuild:
+The install follows the repository's main branch; updating pulls the
+checkout and its `core/` submodule and rebuilds:
 
 ```sh
-sudo NIX_CONFIG="tarball-ttl = 0" nixos-rebuild switch
+sudo git -C /etc/nixos/refineid-unix pull --ff-only
+sudo git -C /etc/nixos/refineid-unix submodule update --init --recursive
+sudo nixos-rebuild switch
 ```
 
 For automated deployment and verification (locally or over SSH):
@@ -87,12 +94,10 @@ For automated deployment and verification (locally or over SSH):
 script/deploy-nixos.sh [TARGET]
 ```
 
-`tarball-ttl = 0` makes Nix fetch the current revision; without it a
-rebuild reuses a revision fetched within the last hour. Only the
-RefineID crates recompile on an update -- the dependency build is
-reused from the local Nix store until Cargo.lock, the toolchain, or
-the pinned nixpkgs changes, and `nix.settings.keep-outputs = true` keeps it
-there across garbage collection.
+Only the RefineID crates recompile on an update -- the dependency build
+is reused from the local Nix store until `Cargo.lock`, the toolchain, or
+the pinned nixpkgs changes, and `nix.settings.keep-outputs = true` keeps
+it there across garbage collection.
 
 The sections below unpack the same install for existing
 configurations, flake-based systems, and development.
@@ -115,6 +120,13 @@ nix.settings.experimental-features = [ "nix-command" "flakes" ];
 
 ### 1a. Flake-based system configuration
 
+Clone the repository with its `core/` submodule first (Nix's `git+https://`
+and `github:` fetchers do not support SHA-256 Git repositories):
+
+```sh
+sudo git clone --recurse-submodules https://github.com/refineid/unix.git /etc/nixos/refineid-unix
+```
+
 Add the input and the module to your system flake:
 
 ```nix
@@ -122,7 +134,7 @@ Add the input and the module to your system flake:
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     refineid = {
-      url = "git+https://github.com/refineid/unix?submodules=1";
+      url = "path:/etc/nixos/refineid-unix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
@@ -147,9 +159,8 @@ sudo nixos-rebuild switch --flake /etc/nixos#myhost
 
 ### 1b. Classic (non-flake) system configuration
 
-Clone the repository with its `core/` submodule (GitHub release tarballs
-omit submodules) and reference the checkout from
-`/etc/nixos/configuration.nix`:
+Clone the repository with its `core/` submodule and reference the
+checkout from `/etc/nixos/configuration.nix`:
 
 ```sh
 git clone --recurse-submodules https://github.com/refineid/unix.git /etc/nixos/refineid-unix
@@ -217,7 +228,7 @@ or from a shell:
 ```sh
 modutil -dbdir sql:$HOME/.mozilla/firefox/<profile> \
         -add RefineID \
-        -libfile "$(nix build 'git+https://github.com/refineid/unix?submodules=1' --print-out-paths --no-link)/lib/librefineid_pkcs11.so"
+        -libfile "$(nix build 'path:/etc/nixos/refineid-unix' --print-out-paths --no-link)/lib/librefineid_pkcs11.so"
 ```
 
 ### Card login
@@ -302,14 +313,17 @@ rest lives in that user's profile. In `/etc/nixos/configuration.nix`:
 then, as the user:
 
 ```sh
-nix profile add 'git+https://github.com/refineid/unix?submodules=1'
+git clone --recurse-submodules https://github.com/refineid/unix.git ~/refineid-unix
+nix profile add path:$HOME/refineid-unix
 ```
 
 That user gets the `refineid` CLI and the GUI, application-menu
 entry included; other accounts see nothing. Update with:
 
 ```sh
-NIX_CONFIG="tarball-ttl = 0" nix profile upgrade --all
+git -C ~/refineid-unix pull --ff-only
+git -C ~/refineid-unix submodule update --init --recursive
+nix profile upgrade --all
 ```
 
 Firefox card login needs the manual per-profile registration from
@@ -318,19 +332,24 @@ the section above, with the module at
 
 ## 3. One-off build (no system changes)
 
-With flakes:
-
-```sh
-nix build 'git+https://github.com/refineid/unix?submodules=1'
-./result/bin/refineid card          # full card readout
-./result/bin/refineid-gui  # the GUI
-```
-
-From a clone, without flakes:
+Clone with submodules first:
 
 ```sh
 git clone --recurse-submodules https://github.com/refineid/unix.git
 cd unix
+```
+
+With flakes (`path:.` bypasses Nix's SHA-1-only Git fetcher):
+
+```sh
+nix build path:.
+./result/bin/refineid card          # full card readout
+./result/bin/refineid-gui  # the GUI
+```
+
+Without flakes:
+
+```sh
 nix-build
 ./result/bin/refineid card
 ```
@@ -345,7 +364,7 @@ NixOS).
 For hacking on the source:
 
 ```sh
-nix develop        # flakes; or: nix-shell
+nix develop path:. # flakes; or: nix-shell
 cargo build --workspace
 cargo test --workspace
 cargo run -p refineid-client --bin refineid -- card
@@ -366,7 +385,7 @@ full Firefox login path (NSS -> PKCS#11 module -> card PIN -> TLS
 `CertificateVerify`) without a browser:
 
 ```sh
-nix develop        # or: nix-shell
+nix develop path:. # or: nix-shell
 REFINEID_HARDWARE_TEST=1 \
 REFINEID_TEST_PIN1=<PIN1> \
 HOST=<cert-gated host> REQUEST_PATH=<cert-gated path> \
@@ -387,8 +406,8 @@ low.
 Reader and card visible:
 
 ```sh
-# pcsc_scan shows your reader, and the card when inserted (via nix run or local install):
-nix run nixpkgs#pcsc-tools -- pcsc_scan    # or: pcsc_scan
+# pcsc_scan shows your reader, and the card when inserted:
+nix shell nixpkgs#pcsc-tools -c pcsc_scan  # or: pcsc_scan
 refineid card                              # full readout: identity, certs, PIN counters
 ```
 
@@ -396,13 +415,48 @@ PKCS#11 module answers:
 
 ```sh
 # single-user install: ~/.nix-profile/lib/librefineid_pkcs11.so
-nix run nixpkgs#opensc -- pkcs11-tool --module /run/current-system/sw/lib/librefineid_pkcs11.so -L
-nix run nixpkgs#p11-kit -- p11-kit list-modules   # shows refineid when the p11-kit config is active
+nix shell nixpkgs#opensc -c pkcs11-tool --module /run/current-system/sw/lib/librefineid_pkcs11.so -L
+nix shell nixpkgs#p11-kit -c p11-kit list-modules  # shows refineid when the p11-kit config is active
 ```
 
 Firefox: with the card inserted, Settings > Privacy & Security >
 Security Devices should list `RefineID` with your reader under it,
 and a card-login site will prompt for the certificate and PIN 1.
+
+## 6. Host name on the network
+
+NixOS does not enable a multicast DNS responder by default, so
+`<host>.local` (matching `networking.hostName`) will not resolve on the
+LAN until Avahi is enabled in `/etc/nixos/configuration.nix`:
+
+```nix
+  services.avahi = {
+    enable = true;
+    openFirewall = true;
+    publish = {
+      enable = true;
+      addresses = true;
+    };
+  };
+```
+
+Rebuild with `sudo nixos-rebuild switch`. Once `avahi-daemon` is
+running, `<host>.local` resolves dynamically even when DHCP assigns a
+new address.
+
+To reach the host by its unqualified name (`ssh <host>`) from a client
+that does not search `.local` automatically (such as macOS), let OpenSSH
+append the suffix in `~/.ssh/config`:
+
+```
+CanonicalizeHostname yes
+CanonicalDomains local
+CanonicalizeFallbackLocal yes
+```
+
+`ssh <host>` then resolves `<host>.local` live without hardcoding an IP
+address; the price is one mDNS lookup before any unqualified name that
+is not on the local link.
 
 ## Troubleshooting
 

@@ -41,7 +41,7 @@
 }:
 
 assert lib.assertMsg (builtins.pathExists ../core/Cargo.toml)
-  "The core/ Git submodule is missing; clone with --recurse-submodules or evaluate with git+https://github.com/refineid/unix?submodules=1";
+  "The core/ Git submodule is missing; clone with --recurse-submodules and evaluate via path:.";
 
 let
   commonArgs = {
