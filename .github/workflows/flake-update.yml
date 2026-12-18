@@ -113,3 +113,33 @@ jobs:
             -f commit_title="${title} (#${pr_num})" \
             -f commit_message=""
           git push origin --delete "$branch" || true
+
+  report:
+    name: Report a flake.lock update failure
+    needs: [check, open-pr]
+    if: always() && (needs.check.result == 'failure' || needs.open-pr.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update flake-update issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAINTAINER: petri-koistinen-refineid
+          CHECK_RESULT: ${{ needs.check.result }}
+          MERGE_RESULT: ${{ needs.open-pr.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          body="The weekly \`flake-update\` workflow failed (\`check=${CHECK_RESULT}\`, \`open-pr=${MERGE_RESULT}\`). See the latest run: ${RUN_URL}"
+          gh label create flake-update --description 'The weekly flake.lock update failed' --color B60205 --force
+          number="$(gh issue list --label flake-update --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            gh issue create --title 'flake.lock update failed' --label flake-update --assignee "$MAINTAINER" \
+              --body "$body"
+          else
+            gh issue edit "$number" --body "$body"
+          fi
