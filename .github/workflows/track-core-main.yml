@@ -191,20 +191,37 @@ jobs:
     needs: check
     if: failure() && needs.check.result == 'failure'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
     steps:
       - name: Open or update core-tracking issue
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          CORE_SHA: ${{ needs.check.outputs.core_sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          set -euo pipefail
+          core_sha="${CORE_SHA:-}"
+          if ! printf '%s' "$core_sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+            core_sha="$(git ls-remote https://github.com/refineid/core.git refs/heads/main | awk '{print $1}' || true)"
+          fi
+          if printf '%s' "$core_sha" | grep -Eq '^[0-9a-f]{40}([0-9a-f]{24})?$'; then
+            label="\`${core_sha:0:12}\`"
+            key="$core_sha"
+          else
+            label="unresolved"
+            key="unresolved"
+          fi
+          marker="<!-- core-tracking:sha=${key} -->"
+          body="$(printf 'The hourly compatibility check against `refineid/core` `main` (%s) failed. See the latest run: %s\n\n%s' "$label" "$RUN_URL" "$marker")"
           gh label create core-tracking --description 'The head of refineid/core main does not build here' --color B60205 --force
-          number=$(gh issue list --label core-tracking --state open --json number --jq '.[0].number')
+          number="$(gh issue list --label core-tracking --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
             gh issue create --title 'The head of refineid/core main does not build here' --label core-tracking --assignee "$MAINTAINER" \
-              --body "The hourly compatibility check against the head of refineid/core main failed. See the run: $RUN_URL"
+              --body "$body"
           else
-            gh issue comment "$number" --body "Still not building on the head of core main: $RUN_URL"
+            gh issue edit "$number" --body "$body"
           fi

@@ -9,7 +9,7 @@ name: dependency-audit
 # GitHub.
 on:
   schedule:
-    - cron: '0 5 * * 1'
+    - cron: '0 5 * * *'
   push:
     branches:
       - main
@@ -47,15 +47,72 @@ jobs:
 
       - name: Audit every lock file
         shell: bash
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/audit-advisories
         run: |
           set -euo pipefail
+          rm -rf "$ARTIFACT_DIR"
+          mkdir -p "$ARTIFACT_DIR"
+          : > "$ARTIFACT_DIR/raw.txt"
           status=0
           for dir in $LOCK_DIRS; do
             echo "::group::$dir"
-            cargo audit -D warnings --file "$dir/Cargo.lock" || status=1
+            json_out="$(mktemp)"
+            json_rc=0
+            cargo audit -D warnings --json --file "$dir/Cargo.lock" > "$json_out" || json_rc=$?
+            if [ "$json_rc" -ne 0 ]; then
+              status=1
+              PYTHONDONTWRITEBYTECODE=1 python3 - "$json_out" >> "$ARTIFACT_DIR/raw.txt" <<'PY'
+          import json, sys
+          try:
+              with open(sys.argv[1], encoding="utf-8") as fh:
+                  data = json.load(fh)
+              if not isinstance(data, dict):
+                  sys.exit(0)
+              ids = set()
+              vulns = data.get("vulnerabilities")
+              if isinstance(vulns, dict):
+                  for item in vulns.get("list") or []:
+                      if isinstance(item, dict):
+                          adv = (item.get("advisory") or {}).get("id") if isinstance(item.get("advisory"), dict) else None
+                          if isinstance(adv, str) and adv:
+                              ids.add(adv)
+              warnings = data.get("warnings")
+              if isinstance(warnings, dict):
+                  for kind, entries in warnings.items():
+                      for entry in entries or []:
+                          if not isinstance(entry, dict):
+                              continue
+                          adv = (entry.get("advisory") or {}).get("id") if isinstance(entry.get("advisory"), dict) else None
+                          if isinstance(adv, str) and adv:
+                              ids.add(adv)
+                          elif kind == "yanked":
+                              pkg = entry.get("package")
+                              if isinstance(pkg, dict):
+                                  name, ver = pkg.get("name"), pkg.get("version")
+                                  if isinstance(name, str) and isinstance(ver, str) and name and ver:
+                                      ids.add(f"yanked:{name}@{ver}")
+              for token in sorted(ids):
+                  print(token)
+          except Exception:
+              sys.exit(0)
+          PY
+              cargo audit -D warnings --no-fetch --file "$dir/Cargo.lock" || true
+            fi
+            rm -f "$json_out"
             echo "::endgroup::"
           done
+          sort -u "$ARTIFACT_DIR/raw.txt" > "$ARTIFACT_DIR/advisories.txt"
+          rm -f "$ARTIFACT_DIR/raw.txt"
           exit $status
+
+      - name: Upload failed advisory summary
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-advisories
+          path: ${{ runner.temp }}/audit-advisories/advisories.txt
+          if-no-files-found: ignore
 
   report:
     name: Report a failed audit to the maintainer
@@ -64,6 +121,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       issues: write
     steps:
       - name: File or update the dependency-audit issue
@@ -71,15 +129,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          gh run download "$RUN_ID" --name audit-advisories --dir "$tmp" 2>/dev/null || true
+          ids=""
+          adv_file="$(find "$tmp" -maxdepth 2 -type f -name advisories.txt | head -n 1 || true)"
+          if [ -n "$adv_file" ]; then
+            ids="$(grep -E '^(RUSTSEC-[0-9]{4}-[0-9]+|yanked:[A-Za-z0-9_.-]+@[A-Za-z0-9_.+-]+)$' "$adv_file" | sort -u | paste -sd, - || true)"
+          fi
+          key="${ids:-tool-error}"
+          marker="<!-- dependency-audit:ids=${key} -->"
+          body="$(printf 'The dependency advisory audit failed (`%s`). See the latest run: %s\n\n%s' "$key" "$RUN_URL" "$marker")"
           gh label create dependency-audit --description 'A dependency carries a published advisory' --color B60205 --force
-          number=$(gh issue list --label dependency-audit --state open --json number --jq '.[0].number // empty')
-          if [ -z "$number" ]; then
+          issue_json="$(gh issue list --label dependency-audit --state open --json number,body --jq '.[0] // empty')"
+          if [ -z "$issue_json" ]; then
             gh issue create --title 'Dependency audit failed' --label dependency-audit --assignee "$MAINTAINER" \
-              --body "The dependency advisory audit failed. See the run: $RUN_URL"
+              --body "$body"
           else
-            gh issue edit "$number" --add-assignee "$MAINTAINER"
-            gh issue comment "$number" --body "The dependency advisory audit failed again: $RUN_URL"
+            number="$(jq -r '.number' <<< "$issue_json")"
+            existing_body="$(jq -r '.body // ""' <<< "$issue_json")"
+            if [ -z "$ids" ] && ! grep -Fq -- '<!-- dependency-audit:ids=tool-error -->' <<< "$existing_body"; then
+              echo "::warning::Audit failed without parsed advisory IDs; keeping existing open issue #${number} unchanged"
+            else
+              gh issue edit "$number" --body "$body"
+              if ! grep -Fq -- "$marker" <<< "$existing_body"; then
+                gh issue comment "$number" --body "Detected advisory set changed (\`${key}\`). See the run: ${RUN_URL}"
+              fi
+            fi
           fi
