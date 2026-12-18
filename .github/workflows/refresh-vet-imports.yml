@@ -135,3 +135,33 @@ jobs:
             -f sha="$head_sha" \
             -f commit_title="${title} (#${pr_num})" \
             -f commit_message=""
+
+  report:
+    name: Report a cargo-vet import refresh failure
+    needs: [refresh, update-main]
+    if: always() && (needs.refresh.result == 'failure' || needs.update-main.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update vet-import-refresh issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MAINTAINER: petri-koistinen-refineid
+          REFRESH_RESULT: ${{ needs.refresh.result }}
+          MERGE_RESULT: ${{ needs.update-main.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          body="$(printf 'The weekly `refresh-vet-imports` workflow failed (`refresh=%s`, `update-main=%s`). See the latest run: %s' "$REFRESH_RESULT" "$MERGE_RESULT" "$RUN_URL")"
+          gh label create vet-import-refresh --description 'The weekly cargo-vet import refresh failed' --color B60205 --force
+          number="$(gh issue list --label vet-import-refresh --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$number" ]; then
+            gh issue create --title 'cargo-vet import refresh failed' --label vet-import-refresh --assignee "$MAINTAINER" \
+              --body "$body"
+          else
+            gh issue edit "$number" --body "$body"
+          fi
