@@ -31,7 +31,9 @@ case "$PINNED_REV" in
         exit 1
         ;;
 esac
-FLAKE_URL="git+https://github.com/refineid/unix?ref=main&rev=${PINNED_REV}&submodules=1"
+REPO_URL="https://github.com/refineid/unix.git"
+REMOTE_CHECKOUT="/etc/nixos/refineid-unix"
+FLAKE_URL="path:${REMOTE_CHECKOUT}"
 TARGET="${1:-}"
 
 ssh_exec() {
@@ -81,11 +83,24 @@ run_cmd_sudo() {
 
 echo "== Deploying RefineID to NixOS ($TARGET) =="
 
-# 1. Check if RefineID is already configured in /etc/nixos/configuration.nix
+# 1. Sync the SHA-256 checkout on the target (Nix's git+https:// fetcher only
+# supports SHA-1 repositories) and ensure /etc/nixos/configuration.nix uses it.
+echo "-> Syncing $REMOTE_CHECKOUT to $PINNED_REV..."
+SYNC_SCRIPT="if [ -d '${REMOTE_CHECKOUT}/.git' ]; then
+    git -C '${REMOTE_CHECKOUT}' fetch origin main
+    git -C '${REMOTE_CHECKOUT}' checkout --detach '${PINNED_REV}'
+    git -C '${REMOTE_CHECKOUT}' submodule update --init --recursive
+else
+    git clone --recurse-submodules '${REPO_URL}' '${REMOTE_CHECKOUT}'
+    git -C '${REMOTE_CHECKOUT}' checkout --detach '${PINNED_REV}'
+    git -C '${REMOTE_CHECKOUT}' submodule update --init --recursive
+fi"
+run_cmd_sudo "if command -v git >/dev/null 2>&1; then ${SYNC_SCRIPT}; else nix-shell -p git --run \"${SYNC_SCRIPT}\"; fi"
+
 HAS_REFINEID="$(run_cmd 'grep -s "programs\.refineid\.enable" /etc/nixos/configuration.nix || true')"
 if [ -z "$HAS_REFINEID" ]; then
     if run_cmd '[ -f /etc/nixos/configuration.nix ]'; then
-        echo "-> RefineID not configured in /etc/nixos/configuration.nix; pinning to commit $PINNED_REV..."
+        echo "-> RefineID not configured in /etc/nixos/configuration.nix; enabling via $FLAKE_URL..."
         run_cmd_sudo "sed -i -e 's|^\\(\\s*\\)\\./hardware-configuration\\.nix|&\\n\\1((builtins.getFlake \"${FLAKE_URL}\").nixosModules.default)|' -e 's|^}\$|  programs.git.enable = true;\\n  programs.refineid.enable = true;\\n  nix.settings = { experimental-features = [ \"nix-command\" \"flakes\" ]; keep-outputs = true; };\\n}|' /etc/nixos/configuration.nix"
     else
         echo "   Notice: /etc/nixos/configuration.nix not found; skipping automatic configuration edit"
@@ -94,9 +109,7 @@ fi
 
 # 2. Trigger NixOS rebuild
 echo "-> Rebuilding NixOS system..."
-REBUILD_CMD='if command -v git >/dev/null 2>&1; then NIX_CONFIG="experimental-features = nix-command flakes
-tarball-ttl = 0" nixos-rebuild switch; else NIX_CONFIG="experimental-features = nix-command flakes
-tarball-ttl = 0" nix-shell -p git --run "nixos-rebuild switch"; fi'
+REBUILD_CMD='NIX_CONFIG="experimental-features = nix-command flakes" nixos-rebuild switch'
 run_cmd_sudo "$REBUILD_CMD"
 
 # Reload udev and re-trigger USB add events so pcscd daemon user gains access to attached readers

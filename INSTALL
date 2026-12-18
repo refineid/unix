@@ -98,11 +98,15 @@ script/deploy-nixos.sh [TARGET]
 The script automatically configures `/etc/nixos/configuration.nix` if RefineID is not yet enabled, rebuilds the system, verifies the CLI, GUI, and `pcscd` daemon, and checks the Firefox enterprise policy.
 
 ### 2b. Declarative Configuration
+Clone the repository with its `core/` submodule (`refineid/unix` is a SHA-256 Git repository, so Nix evaluates it via `path:` rather than `git+https://`):
+```sh
+sudo git clone --recurse-submodules https://github.com/refineid/unix.git /etc/nixos/refineid-unix
+```
 Add the flake module and enable RefineID in `/etc/nixos/configuration.nix`:
 ```nix
   imports = [
     ./hardware-configuration.nix
-    ((builtins.getFlake "git+https://github.com/refineid/unix?submodules=1").nixosModules.default)
+    ((builtins.getFlake "path:/etc/nixos/refineid-unix").nixosModules.default)
   ];
   programs.refineid.enable = true;
 ```

@@ -114,7 +114,7 @@ is; `service devd restart` (or a reboot) then drops the rule from devd.
 ### Known limits
 
 - Ubuntu's Chromium is a snap and cannot load the module
-  ([#74](https://github.com/refineid/refineid-unix/issues/74)). The
+  ([#13](https://github.com/refineid/unix/issues/13)). The
   NSS autostart entry the package installs reaches a Chromium installed
   as a deb.
 
