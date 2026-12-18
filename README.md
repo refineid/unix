@@ -2,8 +2,8 @@
 
 **Refined Electronic Identification.**
 
-Open Source middleware for Finnish FINEID and Estonian eID smart cards on
-Linux and BSD, built directly on
+Open Source middleware for Finnish FINEID (citizen and organizational) and
+Estonian eID smart cards on Linux and BSD, built directly on
 [`refineid/core`](https://github.com/refineid/core) from public
 specifications. Canonical protocol specifications are indexed in
 [`core/Documentation/reference/specifications.md`](https://github.com/refineid/core/blob/main/Documentation/reference/specifications.md);
