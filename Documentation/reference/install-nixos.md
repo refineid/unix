@@ -16,6 +16,48 @@ build compiles everything: the dependency build is kept in the local
 Nix store and reused, so following the repository rebuilds just the
 RefineID crates.
 
+## Native SHA-256 Git support (one command)
+
+`refineid/unix` and `refineid/core` are SHA-256 Git repositories. Stock
+Nix 2.34 and nixpkgs `fetchgit` / `nix-prefetch-git` only support SHA-1
+Git repositories, so evaluating `git+https://github.com/refineid/unix?submodules=1`
+or `github:refineid/unix` fails until Nix itself supports SHA-256 object
+IDs.
+
+`script/enable-nixos-sha256.sh` enables full native SHA-256 Git support
+on NixOS — Nix `2.37.0pre` (from `NixOS/nix#16997`, linked against
+`libgit2 2.0 rc`) plus a pure-Nix nixpkgs overlay (`nix/sha256-git-overlay.nix`)
+patching `pkgs.fetchgit`, `pkgs.fetchFromGitHub`, and `nix-prefetch-git`
+(including submodules and `--leave-dotGit`) — and installs RefineID
+directly from `git+https://github.com/refineid/unix?submodules=1`.
+
+On a fresh NixOS machine without this repository checked out:
+
+```sh
+curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/refineid/unix/main/script/enable-nixos-sha256.sh -o /tmp/enable-nixos-sha256.sh && sudo sh /tmp/enable-nixos-sha256.sh
+```
+
+From a checkout (locally or over SSH):
+
+```sh
+script/enable-nixos-sha256.sh [TARGET]
+# Pass --sha256-only to enable SHA-256 Nix/fetchgit without installing RefineID.
+```
+
+The script installs `/etc/nixos/sha256-git.nix` and
+`/etc/nixos/sha256-git-overlay.nix` (also exported by `flake.nix` as
+`nixosModules.sha256Git` and `overlays.sha256Git`), imports
+`./sha256-git.nix` in `/etc/nixos/configuration.nix` for a Stage 1
+rebuild that upgrades `nix` and `nixos-rebuild`, clears any stale SHA-1
+`gitv3` cache entries, and then configures and rebuilds RefineID from
+`git+https://github.com/refineid/unix?submodules=1` with no local clone.
+
+Tradeoff: the first run compiles pre-release Nix `2.37.0pre` from source
+(a few minutes on a multi-core machine; cached in `/nix/store`
+thereafter). Remove `./sha256-git.nix` once upstream Nix and nixpkgs
+release native SHA-256 Git support. If you prefer to stay on stock
+`nix.package`, use the local `path:` clone procedure below instead.
+
 ## Automated deployment
 
 For automated installation, updates, and verification (locally or over SSH):
@@ -27,14 +69,13 @@ script/deploy-nixos.sh [TARGET]
 
 `TARGET` defaults to `root@nixos` if reachable via SSH, or `local` if running directly on a NixOS host.
 
-If RefineID is not yet configured in `/etc/nixos/configuration.nix`, `deploy-nixos.sh` clones the repository with its `core/` submodule into `/etc/nixos/refineid-unix`, adds the RefineID flake module via `path:/etc/nixos/refineid-unix`, and enables `programs.refineid.enable = true`. It then triggers the rebuild, verifies the CLI, GUI, and `pcscd` smart-card service, verifies the Firefox enterprise policy, and refreshes desktop panels.
+If `/etc/nixos/configuration.nix` already imports `git+https://github.com/refineid/unix?submodules=1` (via `script/enable-nixos-sha256.sh`), `deploy-nixos.sh` rebuilds directly from GitHub with `tarball-ttl = 0`. Otherwise (stock SHA-1 Nix), it clones/updates `/etc/nixos/refineid-unix` with its `core/` submodule and uses `path:/etc/nixos/refineid-unix`. It then verifies the CLI, GUI, `pcscd` smart-card service, Firefox enterprise policy, and desktop panels.
 
-## Fresh machine, one command (direct console)
+## Fresh machine, one command (stock Nix, local clone)
 
-Because `refineid/unix` is a SHA-256 Git repository and Nix's built-in
-`git+https://` and `github:` flake fetchers only support SHA-1 Git
-repositories, clone the repository with `git` (including the `core/`
-submodule) and evaluate the flake via `path:`.
+If you prefer not to override `nix.package` with pre-release SHA-256 Nix,
+clone the repository with `git` (including the `core/` submodule) and
+evaluate the flake via `path:`.
 
 When standing directly at a fresh NixOS machine's root console without this repository checked out:
 
@@ -79,8 +120,15 @@ Firefox and Chromium card login. Plug in a reader and run `refineid card`.
 
 ## Updating
 
-The install follows the repository's main branch; updating pulls the
-checkout and its `core/` submodule and rebuilds:
+With native SHA-256 Nix (`script/enable-nixos-sha256.sh`), updating is a
+single rebuild directly from GitHub:
+
+```sh
+sudo NIX_CONFIG="tarball-ttl = 0" nixos-rebuild switch
+```
+
+With stock SHA-1 Nix (`path:/etc/nixos/refineid-unix`), pull the
+checkout and its `core/` submodule first:
 
 ```sh
 sudo git -C /etc/nixos/refineid-unix pull --ff-only

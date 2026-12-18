@@ -83,33 +83,42 @@ run_cmd_sudo() {
 
 echo "== Deploying RefineID to NixOS ($TARGET) =="
 
-# 1. Sync the SHA-256 checkout on the target (Nix's git+https:// fetcher only
-# supports SHA-1 repositories) and ensure /etc/nixos/configuration.nix uses it.
-echo "-> Syncing $REMOTE_CHECKOUT to $PINNED_REV..."
-SYNC_SCRIPT="if [ -d '${REMOTE_CHECKOUT}/.git' ]; then
-    git -C '${REMOTE_CHECKOUT}' fetch origin main
-    git -C '${REMOTE_CHECKOUT}' checkout --detach '${PINNED_REV}'
-    git -C '${REMOTE_CHECKOUT}' submodule update --init --recursive
+# 1. If the target already imports git+https://github.com/refineid/unix (native
+# SHA-256 Nix via script/enable-nixos-sha256.sh), rebuild directly from GitHub.
+# Otherwise, sync /etc/nixos/refineid-unix and use path: for stock SHA-1 Nix.
+USES_NATIVE_SHA256="$(run_cmd 'grep -s "git+https://github\.com/refineid/unix" /etc/nixos/configuration.nix || true')"
+if [ -n "$USES_NATIVE_SHA256" ]; then
+    echo "-> Target uses native SHA-256 Nix flake directly from GitHub..."
+    REBUILD_CMD='NIX_CONFIG="experimental-features = nix-command flakes
+tarball-ttl = 0" nixos-rebuild switch'
 else
-    git clone --recurse-submodules '${REPO_URL}' '${REMOTE_CHECKOUT}'
-    git -C '${REMOTE_CHECKOUT}' checkout --detach '${PINNED_REV}'
-    git -C '${REMOTE_CHECKOUT}' submodule update --init --recursive
-fi"
-run_cmd_sudo "if command -v git >/dev/null 2>&1; then ${SYNC_SCRIPT}; else nix-shell -p git --run \"${SYNC_SCRIPT}\"; fi"
-
-HAS_REFINEID="$(run_cmd 'grep -s "programs\.refineid\.enable" /etc/nixos/configuration.nix || true')"
-if [ -z "$HAS_REFINEID" ]; then
-    if run_cmd '[ -f /etc/nixos/configuration.nix ]'; then
-        echo "-> RefineID not configured in /etc/nixos/configuration.nix; enabling via $FLAKE_URL..."
-        run_cmd_sudo "sed -i -e 's|^\\(\\s*\\)\\./hardware-configuration\\.nix|&\\n\\1((builtins.getFlake \"${FLAKE_URL}\").nixosModules.default)|' -e 's|^}\$|  programs.git.enable = true;\\n  programs.refineid.enable = true;\\n  nix.settings = { experimental-features = [ \"nix-command\" \"flakes\" ]; keep-outputs = true; };\\n}|' /etc/nixos/configuration.nix"
+    echo "-> Syncing $REMOTE_CHECKOUT to $PINNED_REV..."
+    SYNC_SCRIPT="if [ -d '${REMOTE_CHECKOUT}/.git' ]; then
+        git -C '${REMOTE_CHECKOUT}' fetch origin main
+        git -C '${REMOTE_CHECKOUT}' checkout --detach '${PINNED_REV}'
+        git -C '${REMOTE_CHECKOUT}' submodule update --init --recursive
     else
-        echo "   Notice: /etc/nixos/configuration.nix not found; skipping automatic configuration edit"
+        git clone --recurse-submodules '${REPO_URL}' '${REMOTE_CHECKOUT}'
+        git -C '${REMOTE_CHECKOUT}' checkout --detach '${PINNED_REV}'
+        git -C '${REMOTE_CHECKOUT}' submodule update --init --recursive
+    fi"
+    run_cmd_sudo "if command -v git >/dev/null 2>&1; then ${SYNC_SCRIPT}; else nix-shell -p git --run \"${SYNC_SCRIPT}\"; fi"
+
+    HAS_REFINEID="$(run_cmd 'grep -s "programs\.refineid\.enable" /etc/nixos/configuration.nix || true')"
+    if [ -z "$HAS_REFINEID" ]; then
+        if run_cmd '[ -f /etc/nixos/configuration.nix ]'; then
+            echo "-> RefineID not configured in /etc/nixos/configuration.nix; enabling via $FLAKE_URL..."
+            run_cmd_sudo "sed -i -e 's|^\\(\\s*\\)\\./hardware-configuration\\.nix|&\\n\\1((builtins.getFlake \"${FLAKE_URL}\").nixosModules.default)|' -e 's|^}\$|  programs.git.enable = true;\\n  programs.refineid.enable = true;\\n  nix.settings = { experimental-features = [ \"nix-command\" \"flakes\" ]; keep-outputs = true; };\\n}|' /etc/nixos/configuration.nix"
+        else
+            echo "   Notice: /etc/nixos/configuration.nix not found; skipping automatic configuration edit"
+        fi
     fi
+
+    REBUILD_CMD='NIX_CONFIG="experimental-features = nix-command flakes" nixos-rebuild switch'
 fi
 
 # 2. Trigger NixOS rebuild
 echo "-> Rebuilding NixOS system..."
-REBUILD_CMD='NIX_CONFIG="experimental-features = nix-command flakes" nixos-rebuild switch'
 run_cmd_sudo "$REBUILD_CMD"
 
 # Reload udev and re-trigger USB add events so pcscd daemon user gains access to attached readers

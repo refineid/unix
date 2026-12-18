@@ -49,10 +49,14 @@
           refineidPackage = packageFor;
           pamPkcs11Package = pamPkcs11For;
         };
+        sha256Git = import ./nix/sha256-git.nix;
         default = self.nixosModules.refineid;
       };
 
-      overlays.default = final: prev: { refineid = packageFor final; };
+      overlays = {
+        default = final: prev: { refineid = packageFor final; };
+        sha256Git = import ./nix/sha256-git-overlay.nix;
+      };
 
       devShells = forAllSystems (pkgs: {
         default = import ./shell.nix {
