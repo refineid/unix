@@ -4,7 +4,7 @@ name: Dependabot auto-merge
 
 # Runs strictly from main via workflow_run (zero checkout, zero PR code execution).
 # Squash-merges freshly verified Dependabot dependency updates with trailer-free
-# commit messages and escalates only breaking failures to the maintainer.
+# commit messages and labels failures or workflow updates for the central controller.
 on:
   workflow_run:
     workflows:
@@ -22,7 +22,6 @@ permissions:
   issues: write
 
 env:
-  MAINTAINER: petri-koistinen-refineid
   RULES_JSON: >-
     [
       {"prefix": "dependabot/cargo/", "workflow": "dependabot-verify.yml", "job": "verify", "vet_job": "verify-vet"},
@@ -60,7 +59,6 @@ jobs:
           import time
 
           REPO = os.environ["REPO"]
-          MAINTAINER = os.environ["MAINTAINER"]
           EVENT_NAME = os.environ["EVENT_NAME"]
           RUN_HEAD_SHA = os.environ.get("RUN_HEAD_SHA", "")
           RUN_URL = os.environ.get("RUN_URL", "")
@@ -128,32 +126,6 @@ jobs:
                       "--force",
                   ]
               )
-
-
-          def own_comment_bodies(pr_number):
-              comments = api_paginated_list(f"repos/{REPO}/issues/{pr_number}/comments")
-              return [
-                  c.get("body") or ""
-                  for c in comments
-                  if (c.get("user") or {}).get("login") == "github-actions[bot]"
-              ]
-
-
-          def post_once(pr_number, marker, body):
-              if any(marker in existing for existing in own_comment_bodies(pr_number)):
-                  return False
-              run_gh(
-                  [
-                      "pr",
-                      "comment",
-                      str(pr_number),
-                      "--repo",
-                      REPO,
-                      "--body",
-                      f"{body}\n\n{marker}",
-                  ]
-              )
-              return True
 
 
           def remove_label_quietly(pr_number, label):
@@ -275,7 +247,7 @@ jobs:
               return pending, failed
 
 
-          def escalate_breaking(pr_number, head_sha, failed):
+          def escalate_breaking(pr_number):
               ensure_label(
                   "dependency-breaking",
                   "D93F0B",
@@ -292,17 +264,8 @@ jobs:
                       REPO,
                       "--add-label",
                       "dependency-breaking",
-                      "--add-assignee",
-                      MAINTAINER,
                   ]
               )
-              lines = [f"- `{name}`: {url}" if url else f"- `{name}`" for name, url in failed]
-              marker = f"<!-- dependabot-breaking:{head_sha[:12]} -->"
-              body = (
-                  f"@{MAINTAINER} this dependency update failed verification at "
-                  f"`{head_sha[:12]}` and was not auto-merged:\n\n" + "\n".join(lines)
-              )
-              post_once(pr_number, marker, body)
 
 
           def mark_waiting_for_vet(pr_number):
@@ -393,7 +356,7 @@ jobs:
               all_failed = failed + other_failed
               if state == "failed" or all_failed:
                   print(f"  escalate #{number}: failed checks {[n for n, _ in all_failed]}")
-                  escalate_breaking(number, head_sha, all_failed)
+                  escalate_breaking(number)
                   return "escalated"
               if state == "unvetted":
                   print(f"  wait #{number}: build passed but crate is not yet vetted by upstream registries")
