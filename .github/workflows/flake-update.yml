@@ -134,7 +134,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          body="$(printf 'The weekly `flake-update` workflow failed (`check=%s`, `open-pr=%s`). See the latest run: %s' "$CHECK_RESULT" "$MERGE_RESULT" "$RUN_URL")"
+          body="The weekly \`flake-update\` workflow failed (\`check=${CHECK_RESULT}\`, \`open-pr=${MERGE_RESULT}\`). See the latest run: ${RUN_URL}"
           gh label create flake-update --description 'The weekly flake.lock update failed' --color B60205 --force
           number="$(gh issue list --label flake-update --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then

@@ -156,7 +156,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          body="$(printf 'The weekly `refresh-vet-imports` workflow failed (`refresh=%s`, `update-main=%s`). See the latest run: %s' "$REFRESH_RESULT" "$MERGE_RESULT" "$RUN_URL")"
+          body="The weekly \`refresh-vet-imports\` workflow failed (\`refresh=${REFRESH_RESULT}\`, \`update-main=${MERGE_RESULT}\`). See the latest run: ${RUN_URL}"
           gh label create vet-import-refresh --description 'The weekly cargo-vet import refresh failed' --color B60205 --force
           number="$(gh issue list --label vet-import-refresh --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
