@@ -1962,7 +1962,8 @@ impl CardCheckHelpers {
         if let Some(dg15) = &emrtd.dg15_der {
             writeln!(f, "DG15 (AA pubkey):    {} bytes", dg15.len())?;
             if let Ok(dg15_typed) = Dg15Bytes::try_from(dg15.as_slice())
-                && let Some(alg) = parse_subject_public_key_info(&parse_dg15_spki(dg15_typed))
+                && let Ok(spki) = parse_dg15_spki(dg15_typed)
+                && let Some(alg) = parse_subject_public_key_info(spki.as_der())
             {
                 writeln!(f, "                     {}", alg.label())?;
             }
@@ -2336,10 +2337,8 @@ fn render_dg14_info(f: &mut fmt::Formatter<'_>, info: &Dg14SecurityInfo) -> fmt:
             let v = version.map_or_else(String::new, |n| format!(" v{n}"));
             writeln!(f, "                     CA protocol: {protocol_label}{v}")?;
         }
-        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { spki_der, .. } => {
-            let alg = parse_subject_public_key_info(spki_der)
-                .map_or_else(|| "unknown".to_owned(), PublicKeyAlgorithm::label);
-            writeln!(f, "                     CA pubkey:   {alg}")?;
+        Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { public_key, .. } => {
+            writeln!(f, "                     CA pubkey:   {public_key:?}")?;
         }
         Dg14SecurityInfo::TerminalAuthenticationInfo { .. } => {
             writeln!(
@@ -2354,7 +2353,11 @@ fn render_dg14_info(f: &mut fmt::Formatter<'_>, info: &Dg14SecurityInfo) -> fmt:
             )?;
         }
         Dg14SecurityInfo::Other { oid } => {
-            writeln!(f, "                     other OID:   {}", hex::encode(oid))?;
+            writeln!(
+                f,
+                "                     other OID:   {}",
+                hex::encode(oid.as_bytes())
+            )?;
         }
     }
     Ok(())

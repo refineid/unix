@@ -18,20 +18,31 @@ struct CardEmrtdHelpers;
 
 use refineid_card_ops::{CredentialIdentity, pick_contactless_reader, pick_fineid_reader};
 use refineid_emrtd::{
-    AdditionalDocumentData, AdditionalPersonalData, DocumentImage, EmrtdConsistencyInputs,
-    EmrtdPersonalData, PersonalDataError, read_personal_data, verify_emrtd_consistency,
+    AaOutcome, AdditionalDocumentData, AdditionalPersonalData, CaOutcome, DataGroupNumber,
+    DocumentImage, EmrtdConsistencyInputs, EmrtdPersonalData, MrzFormat, PersonalDataError,
+    SodHashVerification, read_personal_data, verify_emrtd_consistency,
 };
-use refineid_pace::Can;
+use refineid_pace::{Can, MrzKey};
 use refineid_pcsc::{
     PcscBackend, PcscError, ReaderAccessCap, ReaderBackend as _, ReaderFilter, ReaderPickError,
 };
 
+/// PACE access credential for reading an ICAO Doc 9303 eMRTD chip.
+#[derive(Debug)]
+pub enum EmrtdAccessKey {
+    /// Six-digit Card Access Number printed on FINEID cards and modern
+    /// Finnish passports (`PACE(CAN)`).
+    Can(Can),
+    /// Machine Readable Zone key (`docNo`, `DOB`, `expiry`) for passports
+    /// without a printed CAN (`PACE(MRZ)`).
+    Mrz(Box<MrzKey>),
+}
+
 /// Inputs.
 #[derive(Debug)]
 pub struct EmrtdReadOptions {
-    /// Card Access Number (six digits, printed on the front of
-    /// the FINEID card). Never logged.
-    pub can: Can,
+    /// PACE access key (CAN or MRZ). Never logged.
+    pub access_key: EmrtdAccessKey,
     /// Optional output path for the face-image bytes. When set
     /// and DG2 carried a recognised JPEG / JPEG2000 envelope,
     /// the embedded image is written there.
@@ -191,7 +202,14 @@ pub fn read_first(
     let mut transport = backend.open_exclusive(&reader_id, ReaderAccessCap::Read)?;
     // Start PACE from a clean card (BSI TR-03110-3 §2.4).
     transport.reset()?;
-    let data = read_personal_data(transport, &options.can).map_err(map_personal_data_error)?;
+    let data = match &options.access_key {
+        EmrtdAccessKey::Can(can) => {
+            read_personal_data(transport, can).map_err(map_personal_data_error)?
+        }
+        EmrtdAccessKey::Mrz(mrz) => {
+            read_personal_data(transport, mrz.as_ref()).map_err(map_personal_data_error)?
+        }
+    };
 
     let face_saved_to = match (&options.save_face, data.face.as_ref()) {
         (Some(path), Some(face)) => {
@@ -260,6 +278,7 @@ where
     match e {
         PersonalDataError::BadCan => EmrtdReadError::BadCan,
         other @ (PersonalDataError::Pace(_)
+        | PersonalDataError::EmrtdNotPresent
         | PersonalDataError::Emrtd(_)
         | PersonalDataError::CardReset
         | PersonalDataError::ParseFailure { .. }) => EmrtdReadError::Emrtd(format!("{other}")),
@@ -269,11 +288,19 @@ where
 impl fmt::Display for EmrtdReadReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let m = &self.data.mrz;
+        let format_label = match m.format {
+            MrzFormat::Td1 => "TD1 (ID card)",
+            MrzFormat::Td3 => "TD3 (passport)",
+        };
         writeln!(f, "reader:           {}", self.reader)?;
+        writeln!(f, "MRZ format:       {format_label}")?;
         writeln!(f, "document type:    {}", m.document_type)?;
         writeln!(f, "issuing country:  {}", m.issuing_country)?;
         writeln!(f, "document number:  {}", m.document_number)?;
         writeln!(f, "nationality:      {}", m.nationality)?;
+        if let Some(opt) = &m.optional_data {
+            writeln!(f, "optional data:    {opt}")?;
+        }
         // MRZ identifiers carry the on-card form (A-Z + `<`);
         // `.spaced()` converts inner fillers to spaces for the
         // operator-readable line. `.to_native()` runs the
@@ -341,8 +368,58 @@ impl fmt::Display for EmrtdReadReport {
         if let Some(path) = &self.signature_saved_to {
             writeln!(f, "signature saved to: {}", path.display())?;
         }
+        write_emrtd_security_status(
+            f,
+            self.data.sod_verification.as_ref(),
+            self.data.ca_result.as_ref(),
+            self.data.aa_result.as_ref(),
+        )?;
         write_data_groups(f, &self.data.data_groups)
     }
+}
+
+fn write_emrtd_security_status(
+    f: &mut fmt::Formatter<'_>,
+    sod_verification: Option<&SodHashVerification>,
+    ca_result: Option<&CaOutcome>,
+    aa_result: Option<&AaOutcome>,
+) -> fmt::Result {
+    if let Some(sod) = sod_verification {
+        let matched = sod.matched_count();
+        let mismatched = sod.mismatched_count();
+        if sod.all_read_matched() {
+            writeln!(
+                f,
+                "EF.SOD hashes:    verified ({matched} data groups matched)"
+            )?;
+        } else {
+            writeln!(
+                f,
+                "EF.SOD hashes:    MISMATCH ({matched} matched, {mismatched} mismatched)"
+            )?;
+        }
+    }
+    if let Some(ca) = ca_result {
+        match ca {
+            CaOutcome::Verified { protocol_label } => {
+                writeln!(f, "Chip Auth (DG14): verified ({protocol_label})")?;
+            }
+            other => {
+                writeln!(f, "Chip Auth (DG14): {other:?}")?;
+            }
+        }
+    }
+    if let Some(aa) = aa_result {
+        match aa {
+            AaOutcome::Verified { hash, m1_len } => {
+                writeln!(f, "Active Auth (DG15): verified ({hash:?}, {m1_len}B)")?;
+            }
+            other => {
+                writeln!(f, "Active Auth (DG15): {other:?}")?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Number of data groups ICAO 9303-10 defines (DG1 to DG16).
@@ -351,15 +428,16 @@ const DATA_GROUP_COUNT: usize = 16;
 /// List the data groups EF.SOD names, one per line, with the
 /// ICAO 9303-10 content label. The list comes from the
 /// unverified EF.SOD: it is an inventory, not an attestation.
-fn write_data_groups(f: &mut fmt::Formatter<'_>, data_groups: &[u32]) -> fmt::Result {
+fn write_data_groups(f: &mut fmt::Formatter<'_>, data_groups: &[DataGroupNumber]) -> fmt::Result {
     writeln!(f)?;
     writeln!(
         f,
         "data groups in EF.SOD ({} of {DATA_GROUP_COUNT} present):",
         data_groups.len()
     )?;
-    for n in data_groups {
-        let (label, note) = dg_content(*n);
+    for dg in data_groups {
+        let n = u32::from(dg.as_u8());
+        let (label, note) = dg_content(n);
         if note.is_empty() {
             writeln!(f, "  DG{n:<2}  {label}")?;
         } else {

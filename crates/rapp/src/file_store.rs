@@ -412,7 +412,9 @@ impl PairingStore for FilePairingStore {
         pair_id: PairId,
         name: &DisplayName,
     ) -> Result<bool, RecordStoreError<StoreError>> {
-        self.change_in_place(pair_id, |current, write| current.rename_peer(name, write))
+        self.change_in_place(pair_id, |current, write| {
+            current.rename_peer(name, |bytes| write(bytes.as_slice()))
+        })
     }
 
     fn pair_ids(&self) -> Vec<PairId> {

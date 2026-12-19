@@ -464,7 +464,7 @@ fn sign_dispatch_by_alg<T: CardTransport>(
             let pubkey = extract_rsa_public_key(cert.spki.as_der())
                 .ok_or(SignErrorKind::UnsupportedKeyType(slot))?;
             let raw = key
-                .sign_prehashed_sha256_rsa(*input_sha256.as_bytes())
+                .sign_prehashed_sha256_rsa(input_sha256)
                 .map_err(sign_err_to_kind)?
                 .into_bytes();
             let cms_sig = Signature::<RsaPkcs1Sha256>::new(raw.clone());
@@ -805,11 +805,6 @@ fn sign_chain<T: CardTransport>(
                 }
                 Err(QualifiedUnlockError::Verify(e)) => {
                     return Err(auth_err_to_sign_kind(slot, e));
-                }
-                Err(QualifiedUnlockError::UnsupportedScheme(scheme)) => {
-                    return Err(SignErrorKind::Transport(format!(
-                        "qualified key unlock is not supported under {scheme:?}"
-                    )));
                 }
             };
             sign_dispatch_by_alg(key, slot, &cert, input_bytes, input_sha256)?

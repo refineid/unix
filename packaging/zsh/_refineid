@@ -98,6 +98,7 @@ _refineid_card() {
     emrtd)
       shift words; (( CURRENT-- ))
       _arguments \
+        '--mrz[authenticate via PACE(MRZ) instead of PACE(CAN)]' \
         '--save-face[face image]:file:_files' \
         '--save-signature[displayed-signature image]:file:_files' \
         '--reader[narrow to readers whose name contains S]:substring'

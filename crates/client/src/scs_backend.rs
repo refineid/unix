@@ -652,11 +652,6 @@ where
                         ));
                     }
                     Err(QualifiedUnlockError::Verify(err)) => return Err(map_auth_failure(err)),
-                    Err(QualifiedUnlockError::UnsupportedScheme(_)) => {
-                        return Err(BackendFailure::SigningUnavailable(
-                            "unsupported card signing scheme".to_owned(),
-                        ));
-                    }
                 };
                 sign_with_cert(key, &request, &cert, &planned)
             }
@@ -793,15 +788,15 @@ fn sign_rsa<T: CardTransport>(
 ) -> Result<Vec<u8>, BackendFailure> {
     let raw: Vec<u8> = match &planned.value {
         HashValue::Sha256(digest) => key
-            .sign_prehashed_sha256_rsa(*digest.as_bytes())
+            .sign_prehashed_sha256_rsa(*digest)
             .map_err(sign_failure)?
             .into_bytes(),
         HashValue::Sha384(digest) => key
-            .sign_prehashed_sha384_rsa(*digest.as_bytes())
+            .sign_prehashed_sha384_rsa(*digest)
             .map_err(sign_failure)?
             .into_bytes(),
         HashValue::Sha512(digest) => key
-            .sign_prehashed_sha512_rsa(*digest.as_bytes())
+            .sign_prehashed_sha512_rsa(*digest)
             .map_err(sign_failure)?
             .into_bytes(),
     };
@@ -848,7 +843,7 @@ fn sign_p384<T: CardTransport>(
     let signature = match &planned.value {
         HashValue::Sha256(digest) => {
             let raw = key
-                .sign_prehashed_sha256_ecdsa(*digest.as_bytes())
+                .sign_prehashed_sha256_ecdsa(*digest)
                 .map_err(sign_failure)?
                 .into_bytes();
             if point
@@ -878,7 +873,7 @@ fn sign_p384<T: CardTransport>(
         }
         HashValue::Sha512(digest) => {
             let raw = key
-                .sign_prehashed_sha512_ecdsa(*digest.as_bytes())
+                .sign_prehashed_sha512_ecdsa(*digest)
                 .map_err(sign_failure)?
                 .into_bytes();
             if point
@@ -1042,6 +1037,7 @@ mod tests {
             origin: Some(ORIGIN.to_owned()),
             operation: SignOperation::AuthenticationChallenge,
             consent_digest: None,
+            expected_leaf_cert_sha256: None,
         }
     }
 

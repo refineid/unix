@@ -124,6 +124,11 @@ pub const fn arguments(tag: VerbTag) -> Arguments {
             positionals: &[],
             options: &[
                 Opt {
+                    flag: "--mrz",
+                    summary: "authenticate via PACE(MRZ) instead of PACE(CAN)",
+                    value: Value::None,
+                },
+                Opt {
                     flag: "--save-face",
                     summary: "face image",
                     value: Value::File,

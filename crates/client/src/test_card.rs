@@ -686,6 +686,7 @@ impl SyntheticBackend {
             readers: vec![ReaderInfo {
                 id: ReaderId::new(SYNTHETIC_READER.to_owned()),
                 card_present,
+                card_mute: false,
                 card_events: 0,
             }],
             card,
@@ -741,6 +742,7 @@ impl SwappableBackend {
             readers: std::sync::Arc::new(std::sync::Mutex::new(vec![ReaderInfo {
                 id: ReaderId::new(SYNTHETIC_READER.to_owned()),
                 card_present: true,
+                card_mute: false,
                 card_events: 0,
             }])),
             card: std::sync::Arc::new(std::sync::Mutex::new(Some(card))),

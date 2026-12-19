@@ -19,7 +19,7 @@ exclude = ["core"]
 # YY.M.D, the UTC day the code last changed, stamped by the pre-commit
 # hook (tools/version-stamp.sh). refineid_client::VERSION appends the
 # build number B for the project version YY.M.D.B.
-version = "26.12.18"
+version = "26.12.19"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Petri Koistinen"]

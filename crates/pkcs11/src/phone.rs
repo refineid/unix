@@ -232,7 +232,7 @@ impl Offering {
             self.label.clone(),
             context.clone(),
             self.standing_certificate(now)
-                .map(|certificate| SessionCertificate::new(certificate.to_vec())),
+                .and_then(|certificate| SessionCertificate::new(certificate).ok()),
         )
     }
 
@@ -1334,12 +1334,20 @@ mod tests {
         DisplayName, EndpointRole, PAIR_ID_SIZE, PairRecord, ProfileName, compute_grants_hash,
         generate_pair_key_material,
     };
-    use refineid_rapp_core::engine::current_time_ms;
     use refineid_rapp_core::operations::{CardKeyProfile, CardOperation, SignatureAlgorithm};
     use refineid_rapp_core::remote::CardRequest;
     use refineid_rapp_core::session_lock::{SessionLock, session_lock_path};
     use refineid_rapp_core::store::{PairingRecord, PairingStore as _};
     use refineid_remote::RemoteKeyProfile;
+
+    fn current_time_ms() -> u64 {
+        u64::try_from(
+            SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis()),
+        )
+        .unwrap_or(u64::MAX)
+    }
 
     const DIGEST_SHA224_LEN: usize = 28;
     const DIGEST_SHA384_LEN: usize = 48;
@@ -1437,10 +1445,14 @@ mod tests {
         }
     }
 
-    /// A synthetic certificate a session confirmed.
-    const CERTIFICATE: &[u8] = b"synthetic authentication certificate";
-    /// A synthetic certificate of another card.
-    const OTHER_CERTIFICATE: &[u8] = b"synthetic certificate of another card";
+    /// A valid X.509 DER certificate a session confirmed.
+    const CERTIFICATE: &[u8] = include_bytes!(
+        "../../../core/crates/pkcs11/test-certs/fineid-intermediate-01-citizen-g4e.der"
+    );
+    /// A valid X.509 DER certificate of another card.
+    const OTHER_CERTIFICATE: &[u8] = include_bytes!(
+        "../../../core/crates/pkcs11/test-certs/fineid-intermediate-02-citizen-g4r.der"
+    );
     /// A moment well inside the grace.
     const WITHIN_GRACE: Duration = Duration::from_secs(1);
 

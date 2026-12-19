@@ -243,11 +243,11 @@ fn generate() -> Result<ScsIdentity, IdentityError> {
         .map_err(|_| IdentityError::ClockUnusable)?;
     let not_before = i64::try_from(now.as_secs()).map_err(|_| IdentityError::ClockUnusable)?;
     let point = key.verifying_key().to_sec1_point(false);
-    let chain = refineid_scs::localhost::make(point.as_bytes(), not_before)
+    let chain = refineid_scs::localhost::issue_chain(point.as_bytes(), not_before)
         .map_err(|_| IdentityError::StoreUnusable("build certificate".to_owned()))?;
     Ok(ScsIdentity {
-        cert_der: chain.leaf_der,
-        root_cert_der: Some(chain.root_der),
+        cert_der: chain.leaf().as_der().to_vec(),
+        root_cert_der: Some(chain.root().as_der().to_vec()),
         key,
     })
 }

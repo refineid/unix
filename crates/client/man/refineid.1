@@ -520,15 +520,19 @@ phone, offline certificate tools and the reader itself.
 .Bl -tag -width Ds
 .It Xo
 .Cm card emrtd
+.Op Fl -mrz
 .Op Fl -save-face Ar path
 .Op Fl -save-signature Ar path
 .Op Fl -reader Ar substr
 .Xc
-eMRTD file extraction: the same read as the eMRTD section of
-.Cm card ,
-plus options that write artefacts to disk.
-Prompts for the CAN.
+eMRTD file extraction for FINEID cards and Finnish passports: reads DG1,
+DG2, DG7, EF.SOD hashes, DG14 CA, and DG15 AA, plus optional image export.
+Prompts for the CAN (or MRZ fields when
+.Fl -mrz
+is given).
 .Bl -tag -width Ds
+.It Fl -mrz
+Authenticate via PACE(MRZ) instead of PACE(CAN).
 .It Fl -save-face Ar path
 Write the face image.
 .It Fl -save-signature Ar path

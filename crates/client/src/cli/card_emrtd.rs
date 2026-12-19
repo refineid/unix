@@ -10,21 +10,25 @@ use super::{ArgParseError, argv::RemainingArgv, verb::VerbTag};
 /// What `refineid card emrtd help`
 /// prints. The man page refineid(1) carries the same facts.
 pub const HELP: &str = "\
-usage: refineid card emrtd [--save-face PATH] [--save-signature PATH]
+usage: refineid card emrtd [--mrz] [--save-face PATH] [--save-signature PATH]
                            [--reader SUBSTR]
 
-eMRTD file extraction: the same read as the eMRTD section of `card`,
-plus flags that write artefacts to disk. Prompts for the CAN.
+eMRTD file extraction for FINEID cards and Finnish passports: reads DG1,
+DG2, DG7, EF.SOD hashes, DG14 CA, and DG15 AA, plus optional image export.
+Prompts for the CAN (or MRZ fields when --mrz is given).
+  --mrz               authenticate via PACE(MRZ) instead of PACE(CAN)
   --save-face P       face image
   --save-signature P  displayed-signature image
   --reader S          narrow to readers whose name contains S
 ";
 
-/// Parsed `card emrtd [--save-face PATH] [--save-signature PATH]
-/// [--reader SUBSTR]` arguments. The CAN is not an argument: it is
-/// read from the terminal when the verb runs.
+/// Parsed `card emrtd [--mrz] [--save-face PATH] [--save-signature PATH]
+/// [--reader SUBSTR]` arguments. The CAN or MRZ key is not an argument: it
+/// is read from the terminal when the verb runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmrtdArgs {
+    /// Authenticate PACE using MRZ fields (`--mrz`) instead of 6-digit CAN.
+    pub use_mrz: bool,
     /// Optional path to save DG2 face image (`--save-face PATH`).
     pub save_face: Option<PathBuf>,
     /// Optional path to save DG7 displayed signature image
@@ -41,17 +45,27 @@ impl EmrtdArgs {
     #[must_use]
     pub fn run(self) -> std::process::ExitCode {
         let Self {
+            use_mrz,
             save_face,
             save_signature,
             reader_filter,
         } = self;
-        let Some(can) = super::util::prompt_can_if_tty() else {
-            eprintln!("card emrtd: needs the CAN, entered at the terminal prompt");
-            return crate::exit_status::ExitStatus::BadInvocation.into();
+        let access_key = if use_mrz {
+            let Some(mrz) = super::util::prompt_mrz_if_tty() else {
+                eprintln!("card emrtd: needs MRZ fields, entered at the terminal prompt");
+                return crate::exit_status::ExitStatus::BadInvocation.into();
+            };
+            crate::card_emrtd::EmrtdAccessKey::Mrz(Box::new(mrz))
+        } else {
+            let Some(can) = super::util::prompt_can_if_tty() else {
+                eprintln!("card emrtd: needs the CAN, entered at the terminal prompt");
+                return crate::exit_status::ExitStatus::BadInvocation.into();
+            };
+            crate::card_emrtd::EmrtdAccessKey::Can(can)
         };
         let backend = refineid_pcsc::PcscBackend;
         let options = crate::card_emrtd::EmrtdReadOptions {
-            can,
+            access_key,
             save_face,
             save_signature,
             reader_filter,
@@ -77,6 +91,7 @@ impl EmrtdArgs {
     /// [`ArgParseError`] for a missing flag value or an unknown
     /// argument.
     pub fn parse(argv: RemainingArgv) -> Result<Self, ArgParseError> {
+        let mut use_mrz = false;
         let mut save_face: Option<PathBuf> = None;
         let mut save_signature: Option<PathBuf> = None;
         let mut reader_filter: Option<String> = None;
@@ -84,6 +99,9 @@ impl EmrtdArgs {
         let mut iter = tokens.iter();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
+                "--mrz" => {
+                    use_mrz = true;
+                }
                 "--save-face" => {
                     let value = iter.next().ok_or(ArgParseError::MissingValue {
                         cmd: VerbTag::CardEmrtd,
@@ -114,6 +132,7 @@ impl EmrtdArgs {
             }
         }
         Ok(Self {
+            use_mrz,
             save_face,
             save_signature,
             reader_filter,
@@ -130,6 +149,7 @@ mod tests {
     #[test]
     fn parses_no_arguments() -> TestResult {
         let a = EmrtdArgs::parse(argv(&[]))?;
+        check_true(!a.use_mrz, "use_mrz=false")?;
         check_true(a.save_face.is_none(), "save_face=None")?;
         check_true(a.save_signature.is_none(), "save_signature=None")
     }
@@ -144,8 +164,15 @@ mod tests {
     }
 
     #[test]
-    fn save_paths_recorded() -> TestResult {
-        let a = EmrtdArgs::parse(argv(&["--save-face", "/f", "--save-signature", "/s"]))?;
+    fn mrz_and_save_paths_recorded() -> TestResult {
+        let a = EmrtdArgs::parse(argv(&[
+            "--mrz",
+            "--save-face",
+            "/f",
+            "--save-signature",
+            "/s",
+        ]))?;
+        check_true(a.use_mrz, "use_mrz=true")?;
         check(&a.save_face, &Some(PathBuf::from("/f")), "save_face")?;
         check(
             &a.save_signature,
