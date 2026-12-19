@@ -20,9 +20,7 @@ pub use refineid_doc_sign::verification::trusted_list::cache::{
     AnchorSource, FINNISH_TERRITORY, FinnishListGap, ListCache, Refresh, RunAnchors,
     certificate_issuing_ders, timestamping_ders,
 };
-use refineid_doc_sign::verification::trusted_list::cache::{
-    CacheEvent, prefetching_get, run_anchors,
-};
+use refineid_doc_sign::verification::trusted_list::cache::{CacheEvent, run_anchors_with_prefetch};
 use refineid_doc_sign::verification::trusted_list::{fetch_over_http, lotl_signers};
 use refineid_doc_sign::x509::DateTime;
 
@@ -114,7 +112,7 @@ fn directory_from(variable: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf
 /// by an atomic rename, so it reads whole lists, old or new.
 static USER_CACHE: Mutex<()> = Mutex::new(());
 
-/// [`run_anchors`] over the user's cache, the Official Journal's
+/// [`run_anchors_with_prefetch`] over the user's cache, the Official Journal's
 /// list-signing certificates core ships and this crate's HTTP
 /// transport, one fetching run at a time in this process. The first
 /// download into an empty cache shows its progress on standard error
@@ -151,14 +149,15 @@ fn user_anchors_shown(now: DateTime, refresh: Refresh, terminal: bool) -> RunAnc
             refineid_dev_errors::report!(Cli, "trusted-list fetch time not recorded", error);
         }
     };
-    let run = run_anchors(
+    let run = run_anchors_with_prefetch(
         cache.as_ref(),
         now,
         refresh,
         &signers,
-        prefetching_get(&signers, fetch_over_http, &|fetched, total| {
+        &fetch_over_http,
+        &|fetched, total| {
             progress.fetched(fetched, total);
-        }),
+        },
         &mut report,
     );
     progress.end();

@@ -954,11 +954,6 @@ where
                     return Err(WebEidError::fatal("Signature directory unavailable"));
                 }
                 Err(QualifiedUnlockError::Verify(err)) => return Err(map_auth_error(err)),
-                Err(QualifiedUnlockError::UnsupportedScheme(_)) => {
-                    return Err(WebEidError::fatal(
-                        "Qualified signing scheme is not supported for this card",
-                    ));
-                }
             };
             sign_and_verify_digest(
                 key,
@@ -1163,15 +1158,13 @@ fn sign_and_verify_digest<T: CardTransport>(
             match hash_function {
                 WebEidHashFunction::Sha256 => {
                     let fixed = to_fixed::<SHA256_BYTES>(digest)?;
+                    let sha256 = Sha256::from_bytes(fixed);
                     let raw = key
-                        .sign_prehashed_sha256_ecdsa(fixed)
+                        .sign_prehashed_sha256_ecdsa(sha256)
                         .map_err(map_sign_error)?
                         .into_bytes();
                     if point
-                        .verify_p384_sha256_raw(
-                            Signature::<EcdsaP384>::new(raw.clone()),
-                            Sha256::from_bytes(fixed),
-                        )
+                        .verify_p384_sha256_raw(Signature::<EcdsaP384>::new(raw.clone()), sha256)
                         .is_err()
                     {
                         return Err(WebEidError::fatal("Signature failed local verification"));
@@ -1197,15 +1190,13 @@ fn sign_and_verify_digest<T: CardTransport>(
                 }
                 WebEidHashFunction::Sha512 => {
                     let fixed = to_fixed::<SHA512_BYTES>(digest)?;
+                    let sha512 = Sha512::from_bytes(fixed);
                     let raw = key
-                        .sign_prehashed_sha512_ecdsa(fixed)
+                        .sign_prehashed_sha512_ecdsa(sha512)
                         .map_err(map_sign_error)?
                         .into_bytes();
                     if point
-                        .verify_p384_sha512_raw(
-                            Signature::<EcdsaP384>::new(raw.clone()),
-                            Sha512::from_bytes(fixed),
-                        )
+                        .verify_p384_sha512_raw(Signature::<EcdsaP384>::new(raw.clone()), sha512)
                         .is_err()
                     {
                         return Err(WebEidError::fatal("Signature failed local verification"));
@@ -1222,15 +1213,13 @@ fn sign_and_verify_digest<T: CardTransport>(
             match hash_function {
                 WebEidHashFunction::Sha256 => {
                     let fixed = to_fixed::<SHA256_BYTES>(digest)?;
+                    let sha256 = Sha256::from_bytes(fixed);
                     let raw = key
-                        .sign_prehashed_sha256_ecdsa_p256(fixed)
+                        .sign_prehashed_sha256_ecdsa_p256(sha256)
                         .map_err(map_sign_error)?
                         .into_bytes();
                     if point
-                        .verify_p256_sha256_raw(
-                            Signature::<EcdsaP256>::new(raw.clone()),
-                            Sha256::from_bytes(fixed),
-                        )
+                        .verify_p256_sha256_raw(Signature::<EcdsaP256>::new(raw.clone()), sha256)
                         .is_err()
                     {
                         return Err(WebEidError::fatal("Signature failed local verification"));
@@ -1254,15 +1243,21 @@ fn sign_and_verify_digest<T: CardTransport>(
             }
             let raw = match hash_function {
                 WebEidHashFunction::Sha256 => key
-                    .sign_prehashed_sha256_rsa(to_fixed::<SHA256_BYTES>(digest)?)
+                    .sign_prehashed_sha256_rsa(Sha256::from_bytes(to_fixed::<SHA256_BYTES>(
+                        digest,
+                    )?))
                     .map_err(map_sign_error)?
                     .into_bytes(),
                 WebEidHashFunction::Sha384 => key
-                    .sign_prehashed_sha384_rsa(to_fixed::<SHA384_BYTES>(digest)?)
+                    .sign_prehashed_sha384_rsa(Sha384::from_bytes(to_fixed::<SHA384_BYTES>(
+                        digest,
+                    )?))
                     .map_err(map_sign_error)?
                     .into_bytes(),
                 WebEidHashFunction::Sha512 => key
-                    .sign_prehashed_sha512_rsa(to_fixed::<SHA512_BYTES>(digest)?)
+                    .sign_prehashed_sha512_rsa(Sha512::from_bytes(to_fixed::<SHA512_BYTES>(
+                        digest,
+                    )?))
                     .map_err(map_sign_error)?
                     .into_bytes(),
             };

@@ -101,12 +101,13 @@ fn live_lists_fetch_read_and_anchor() -> TestResult {
     println!("list of the lists: {} bytes", bytes.len());
     let dir = TempDir::new("trusted-lists-live")?;
     let cache = ListCache::at(dir.path().to_path_buf());
-    let run = run_anchors(
+    let run = run_anchors_with_prefetch(
         Some(&cache),
         now,
         Refresh::Now,
         &lotl_signers(),
-        fetch_over_http,
+        &fetch_over_http,
+        &|_, _| {},
         &mut |_| {},
     );
     println!("{}", run.source);

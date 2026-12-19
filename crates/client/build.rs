@@ -10,7 +10,7 @@ use std::env;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use refineid_build_number::{build_number, is_build_number};
+use refineid_build_number::BuildNumber;
 
 const BUILD_NUMBER_ENV: &str = "REFINEID_BUILD_NUMBER";
 const BUILD_MARK_ENV: &str = "REFINEID_BUILD_MARK";
@@ -38,13 +38,13 @@ fn project_version(day: &str, mark: Option<&str>, number: &str) -> String {
 fn main() -> ExitCode {
     println!("cargo:rerun-if-changed={ALWAYS_RERUN}");
     let build = match env::var(BUILD_NUMBER_ENV) {
-        Ok(build) if is_build_number(&build) => build,
+        Ok(build) if BuildNumber::parse(&build).is_ok() => build,
         Ok(build) => {
             eprintln!("error: {BUILD_NUMBER_ENV}={build:?} is not hour * 100 + minute");
             return ExitCode::FAILURE;
         }
         Err(_) => match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(elapsed) => build_number(elapsed.as_secs()).to_string(),
+            Ok(elapsed) => BuildNumber::from_epoch_seconds(elapsed.as_secs()).to_string(),
             Err(_) => {
                 eprintln!("error: system clock is before 1970");
                 return ExitCode::FAILURE;

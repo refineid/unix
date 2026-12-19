@@ -13,7 +13,7 @@ use std::io::{self, BufRead as _, IsTerminal, Write};
 use std::process::ExitCode;
 
 use refineid_auth::UnvalidatedSecret;
-use refineid_pace::{Can, UnvalidatedCan};
+use refineid_pace::{Can, MrzKey, UnvalidatedCan, UnvalidatedMrzKey};
 use refineid_pcsc::ReaderPickError;
 use zeroize::Zeroizing;
 
@@ -153,6 +153,31 @@ pub(super) fn reader_pick_exit(cmd: &str, err: &ReaderPickError) -> ExitCode {
 pub fn prompt_can_if_tty() -> Option<Can> {
     let text = prompt_can_text_if_tty()?;
     Can::reconstruct(UnvalidatedCan::from_owned_text(text.as_str().to_owned())).ok()
+}
+
+/// Interactive MRZ key prompt (`PACE(MRZ)`) with TTY detection for passports
+/// that do not carry a printed CAN.
+///
+/// Reads document number, date of birth (`YYMMDD`), and date of expiry
+/// (`YYMMDD`) without terminal echo and reconstructs a zeroizing [`MrzKey`].
+#[must_use]
+pub fn prompt_mrz_if_tty() -> Option<MrzKey> {
+    if !io::stdin().is_terminal() {
+        return None;
+    }
+    let doc = rpassword::prompt_password("Document number: ").ok()?;
+    if doc.trim().is_empty() {
+        return None;
+    }
+    let dob = rpassword::prompt_password("Date of birth (YYMMDD): ").ok()?;
+    let expiry = rpassword::prompt_password("Date of expiry (YYMMDD): ").ok()?;
+    match MrzKey::reconstruct(UnvalidatedMrzKey::from_fields(doc, dob, expiry)) {
+        Ok(key) => Some(key),
+        Err(err) => {
+            eprintln!("MRZ input invalid: {err}");
+            None
+        }
+    }
 }
 
 /// Same interactive CAN prompt as [`prompt_can_if_tty`], returning
