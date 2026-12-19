@@ -89,10 +89,37 @@ browsers afterwards; they read all of this only at startup.
 
 ## 7. Remote desktop
 
-The VM has no display of its own. Two X paths work from a Mac.
+The VM has no display of its own. Three paths work from a Mac: single
+windows forwarded over SSH, a full VNC desktop, and XDMCP.
 
-**VNC.** TigerVNC runs CDE in its own X server. As root, `pkg_add
-tigervnc`; then as the desktop user:
+**SSH X forwarding (single windows).** The RefineID window appears as an
+ordinary window on the client's desktop; no desktop is served. The
+server side forwards only when sshd is told to: OpenBSD's default
+`/etc/ssh/sshd_config` leaves `X11Forwarding` off, so as root set
+`X11Forwarding yes`, check with `sshd -t`, and `rcctl restart sshd`.
+The client needs a running X server (XQuartz on macOS, X.Org on a Linux
+desktop), then:
+
+```sh
+ssh -X <user>@<host>.local refineid-gui
+```
+
+Files picked or dropped in the window are paths on the OpenBSD host,
+not on the client: the chooser dialogs run there too. To forward
+without `-X` on every call, the client's `~/.ssh/config` can carry:
+
+```
+Match host <host>.local user <user>
+    ForwardX11 yes
+```
+
+macOS clients should keep XQuartz in its rootless mode, where each X
+window floats among the Mac windows. Its full-screen mode instead
+takes over the whole display for X windows alone; XQuartz Preferences,
+or the Command-Option-A full-screen toggle, switches between the two.
+
+**VNC (full desktop).** TigerVNC runs CDE in its own X server. As root,
+`pkg_add tigervnc`; then as the desktop user:
 
 ```sh
 vncpasswd
@@ -102,9 +129,22 @@ chmod 755 ~/.vnc/xstartup
 vncserver :0
 ```
 
+Display `:0` serves port 5900. When a local X server already owns
+`:0`, use `:1` instead (port 5901) in the `vncserver` line, the crontab
+line, and the published service in section 8. Without CDE, fvwm can
+run the session the same way, starting RefineID with the desktop:
+
+```sh
+printf '#!/bin/sh\ncd "$HOME"\nunset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS\n/usr/X11R6/bin/xterm &\n/usr/local/bin/refineid-gui >/dev/null 2>&1 &\nexec /usr/X11R6/bin/fvwm\n' > ~/.vnc/xstartup
+```
+
 A crontab line `@reboot /usr/local/bin/vncserver :0` starts it at boot.
-macOS Screen Sharing connects to `vnc://<host>.local:5900` once the host
-announces itself (section 8).
+macOS Screen Sharing connects to `vnc://<host>.local:5900` (or `:5901`
+for display `:1`) once the host announces itself (section 8). Where
+the VNC listener itself should not be exposed, `vncserver :1 -localhost`
+binds loopback only; reach it through an SSH tunnel (`ssh -L
+5901:localhost:5901 <user>@<host>.local`) and connect the client to the
+local forwarded port instead.
 
 **XDMCP.** With `dtlogin` enabled and every `:0 Local` line removed from
 `/etc/dt/config/Xservers` (the pkg-readme copies the templates there),
@@ -124,10 +164,12 @@ The CDE pkg-readme's inetd lines (`dtspc`, `cmsd`), with `inetd` and
 
 ## 8. Host name on the network
 
-OpenBSD ships no multicast DNS responder, so `<host>.local` answers
-nothing until one is installed. The openmdns package does that with the
-first label of `/etc/myname`; it needs the multicast route from section 5.
-As root:
+OpenBSD ships no Avahi and no other multicast DNS responder, so
+`<host>.local` answers nothing until one is installed. The openmdns
+package fills that role with its own responder, `mdnsd`(8), announcing
+the first label of `/etc/myname` as `<host>.local` on the local network;
+no address is written anywhere. It needs the multicast route from
+section 5. As root:
 
 ```sh
 pkg_add openmdns
@@ -137,11 +179,14 @@ rcctl start mdnsd
 ```
 
 `rcctl set` refuses flags for a service that is not yet enabled, and the
-default flags name `em0`, so the order matters. A service is announced
-with `mdnsctl publish`, which must stay running for the announcement to
-last and takes a TXT argument even when empty. This line in
-`/etc/rc.local` announces the VNC desktop, so the host appears under
-Network in the Finder with a Share Screen button:
+default flags name `em0`, so the order matters; the flags name the
+egress interface that carries the local network (`ifconfig` shows it),
+`vio0` in the example above. A service is announced with `mdnsctl
+publish`, which must stay running for the announcement to last and
+takes a TXT argument even when empty. This line in `/etc/rc.local`
+announces the VNC desktop, so the host appears under Network in the
+Finder with a Share Screen button (port 5900 for display `:0`; publish
+5901 when VNC runs on `:1`):
 
 ```sh
 /usr/local/bin/mdnsctl publish "$(hostname -s)" rfb tcp 5900 "" >/dev/null 2>&1 &
@@ -161,6 +206,13 @@ CanonicalizeFallbackLocal yes
 `ssh <host>` then resolves live, with no address written anywhere. The
 price is one mDNS lookup before every unqualified name that is not on
 the local link.
+
+Verify from the client side: macOS resolves `.local` through its
+built-in mDNSResponder, so `ping <host>.local` answers and
+`dns-sd -B _rfb._tcp local.` lists the announced Share Screen services;
+on the OpenBSD host, `mdnsctl lookup <host>.local` asks `mdnsd` itself.
+Linux clients resolve `.local` only while their distribution's mDNS
+client (Avahi with nss-mdns, for example) is active.
 
 ## 9. Card readers
 

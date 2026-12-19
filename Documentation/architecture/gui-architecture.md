@@ -109,6 +109,14 @@ pub trait UiDriver: Send + 'static {
 }
 ```
 
+A driver that cannot open a display returns `GuiCoreError::Driver` and
+shows no window. The GTK 4 driver maps its toolkit initialization
+failure to that error. The FLTK driver checks and probes the named
+display (X11 Unix socket or TCP port, Wayland socket) before touching
+the toolkit, because FLTK's own display-open failure is fatal and does
+not return; unset, empty, and unreachable displays therefore take the
+same error path on both drivers.
+
 ### 3.2 State & Intent Data Contracts
 
 #### State Pushed to Driver (`UiState`)
