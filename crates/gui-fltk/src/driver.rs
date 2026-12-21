@@ -16,6 +16,14 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+use std::time::Duration;
 
 use fltk::app::{self, Receiver, Scheme};
 use fltk::button::{Button, RadioButton, ToggleButton};
@@ -203,6 +211,190 @@ const HEX_RADIX: u32 = 16;
 const BELOW_FLOOR_SYMBOL: &str = "@circle";
 /// Percent-escape sequence length (`%XX`).
 const PERCENT_ESCAPE_LEN: usize = 3;
+
+/// Whether either display environment variable names a server.
+///
+/// FLTK cannot report a missing display as an ordinary error: opening
+/// the display without one prints `Can't open display:` and the process
+/// dies with a segmentation fault during teardown. The driver therefore
+/// checks before touching the toolkit instead.
+#[cfg(any(
+    test,
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn display_available(display: Option<&str>, wayland_display: Option<&str>) -> bool {
+    display.is_some_and(|value| !value.is_empty())
+        || wayland_display.is_some_and(|value| !value.is_empty())
+}
+
+/// First TCP port of X11 displays (`6000` plus the display number).
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const X11_TCP_PORT_BASE: u16 = 6000;
+/// Directory holding the per-display X11 Unix sockets.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const X11_UNIX_SOCKET_DIRECTORY: &str = "/tmp/.X11-unix";
+/// How long one display reachability probe may block.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const DISPLAY_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Where a display name's server listens, as far as a probe can tell.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+#[derive(Debug, PartialEq)]
+enum DisplayTarget {
+    Socket(PathBuf),
+    Tcp { host: String, port: u16 },
+}
+
+/// Parses an X11 display name into the socket or port its server uses.
+///
+/// Follows the usual `[protocol/]host:display[.screen]` grammar; names
+/// outside it (unknown protocols, no display number) parse to `None`.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn x11_display_target(display: &str) -> Option<DisplayTarget> {
+    let mut rest = display;
+    let mut protocol_tcp = false;
+    let mut protocol_unix = false;
+    if let Some((protocol, tail)) = rest.split_once('/') {
+        match protocol {
+            "tcp" => protocol_tcp = true,
+            "unix" => protocol_unix = true,
+            _ => return None,
+        }
+        rest = tail;
+    }
+    let (host, number) = if let Some(stripped) = rest.strip_prefix('[') {
+        stripped.split_once("]:")?
+    } else {
+        rest.split_once(':')?
+    };
+    let number: u32 = number.split('.').next()?.parse().ok()?;
+    if protocol_unix || (host.is_empty() && !protocol_tcp) {
+        return Some(DisplayTarget::Socket(
+            PathBuf::from(X11_UNIX_SOCKET_DIRECTORY).join(format!("X{number}")),
+        ));
+    }
+    let host = if host.is_empty() { "localhost" } else { host };
+    let port = X11_TCP_PORT_BASE.checked_add(u16::try_from(number).ok()?)?;
+    Some(DisplayTarget::Tcp {
+        host: host.to_owned(),
+        port,
+    })
+}
+
+/// Resolves a Wayland display name to its socket path, when it has one.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn wayland_socket(runtime_dir: Option<&str>, name: &str) -> Option<PathBuf> {
+    if name.starts_with('/') {
+        Some(PathBuf::from(name))
+    } else {
+        runtime_dir
+            .filter(|dir| !dir.is_empty())
+            .map(|dir| PathBuf::from(dir).join(name))
+    }
+}
+
+/// Whether the server at one X11 TCP target accepts a connection.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn tcp_display_reachable(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs as _;
+
+    let Ok(addresses) = (host, port).to_socket_addrs() else {
+        return false;
+    };
+    addresses.into_iter().any(|address| {
+        std::net::TcpStream::connect_timeout(&address, DISPLAY_PROBE_TIMEOUT).is_ok()
+    })
+}
+
+/// Whether any configured display server can be reached.
+///
+/// FLTK offers no non-fatal way to learn that its display failed to
+/// open: the failure reaches `Fl::fatal`, which does not return. So
+/// before the toolkit is touched, each named display is probed the way
+/// the toolkit would reach it (Unix socket or TCP). A configured
+/// transport whose form cannot be probed (a Wayland name with no
+/// runtime directory) counts as reachable, letting the toolkit try.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+fn display_reachable(
+    display: Option<&str>,
+    wayland_display: Option<&str>,
+    xdg_runtime_dir: Option<&str>,
+) -> bool {
+    let mut considered = false;
+    let mut reachable = false;
+    if let Some(name) = wayland_display.filter(|value| !value.is_empty()) {
+        match wayland_socket(xdg_runtime_dir, name) {
+            Some(socket) => {
+                considered = true;
+                reachable |= std::os::unix::net::UnixStream::connect(socket).is_ok();
+            }
+            None => reachable = true,
+        }
+    }
+    if let Some(display) = display.filter(|value| !value.is_empty()) {
+        considered = true;
+        reachable |= match x11_display_target(display) {
+            Some(DisplayTarget::Socket(socket)) => {
+                std::os::unix::net::UnixStream::connect(socket).is_ok()
+            }
+            Some(DisplayTarget::Tcp { host, port }) => tcp_display_reachable(&host, port),
+            None => false,
+        };
+    }
+    !considered || reachable
+}
 
 /// Move zeroizing text directly into a redacted [`GuiSecret`] without copying.
 fn into_gui_secret(mut text: Zeroizing<String>) -> GuiSecret {
@@ -641,8 +833,42 @@ pub type StateChangeCallback = Box<dyn Fn(&UiState) + Send + Sync + 'static>;
 
 impl FltkDriver {
     /// Create a new FLTK driver and its state notification callback.
-    #[must_use]
-    pub fn create() -> (Self, StateChangeCallback) {
+    ///
+    /// # Errors
+    /// Returns a driver error when neither `DISPLAY` nor
+    /// `WAYLAND_DISPLAY` names a reachable display server, before the
+    /// toolkit is touched.
+    pub fn create() -> Result<(Self, StateChangeCallback), GuiCoreError> {
+        // On X11/Wayland platforms the toolkit's own display-open
+        // failure is fatal and unreturnable, so unset, empty, and
+        // unreachable displays are refused here instead. Other
+        // platforms' backends name no display environment variables.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            let display = std::env::var("DISPLAY").ok();
+            let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+            if !display_available(display.as_deref(), wayland_display.as_deref()) {
+                return Err(GuiCoreError::Driver(String::from(
+                    "no display available: DISPLAY and WAYLAND_DISPLAY are unset",
+                )));
+            }
+            let xdg_runtime_dir = std::env::var("XDG_RUNTIME_DIR").ok();
+            if !display_reachable(
+                display.as_deref(),
+                wayland_display.as_deref(),
+                xdg_runtime_dir.as_deref(),
+            ) {
+                return Err(GuiCoreError::Driver(String::from(
+                    "no reachable display server (DISPLAY/WAYLAND_DISPLAY)",
+                )));
+            }
+        }
         let app = app::App::default().with_scheme(Scheme::Gtk);
         app::set_background_color(BG_R, BG_G, BG_B);
         app::set_foreground_color(FG_R, FG_G, FG_B);
@@ -657,7 +883,7 @@ impl FltkDriver {
             controller: None,
             memory: Rc::new(RefCell::new(Memory::default())),
         };
-        (driver, on_state_change)
+        Ok((driver, on_state_change))
     }
 
     /// Builds the window and attaches callbacks dispatching to `controller`.
@@ -1932,6 +2158,69 @@ impl UiDriver for FltkDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_display_must_be_named() {
+        assert!(!display_available(None, None));
+        assert!(!display_available(Some(""), Some("")));
+        assert!(display_available(Some(":0"), None));
+        assert!(display_available(None, Some("wayland-1")));
+    }
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    #[test]
+    fn display_names_parse_to_their_servers() {
+        const FORWARDED_DISPLAY_NUMBER: u16 = 10;
+        const EXAMPLE_DISPLAY_NUMBER: u16 = 2;
+        const IPV6_DISPLAY_NUMBER: u16 = 3;
+        assert_eq!(
+            x11_display_target(":0"),
+            Some(DisplayTarget::Socket(PathBuf::from("/tmp/.X11-unix/X0")))
+        );
+        assert_eq!(
+            x11_display_target("unix/:1"),
+            Some(DisplayTarget::Socket(PathBuf::from("/tmp/.X11-unix/X1")))
+        );
+        assert_eq!(
+            x11_display_target("localhost:10.0"),
+            Some(DisplayTarget::Tcp {
+                host: String::from("localhost"),
+                port: X11_TCP_PORT_BASE + FORWARDED_DISPLAY_NUMBER,
+            })
+        );
+        assert_eq!(
+            x11_display_target("tcp/example.org:2"),
+            Some(DisplayTarget::Tcp {
+                host: String::from("example.org"),
+                port: X11_TCP_PORT_BASE + EXAMPLE_DISPLAY_NUMBER,
+            })
+        );
+        assert_eq!(
+            x11_display_target("[::1]:3"),
+            Some(DisplayTarget::Tcp {
+                host: String::from("::1"),
+                port: X11_TCP_PORT_BASE + IPV6_DISPLAY_NUMBER,
+            })
+        );
+        assert_eq!(x11_display_target("garbage"), None);
+        assert_eq!(x11_display_target(":x"), None);
+        assert_eq!(x11_display_target("decnet/host:0"), None);
+        assert_eq!(
+            wayland_socket(Some("/run/user/1000"), "wayland-1"),
+            Some(PathBuf::from("/run/user/1000/wayland-1"))
+        );
+        assert_eq!(
+            wayland_socket(None, "/run/user/1000/wayland-9"),
+            Some(PathBuf::from("/run/user/1000/wayland-9"))
+        );
+        assert_eq!(wayland_socket(None, "wayland-1"), None);
+    }
 
     #[test]
     fn a_typed_code_keeps_its_code_characters_up_to_the_length() {

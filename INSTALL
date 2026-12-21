@@ -199,7 +199,8 @@ See [Documentation/reference/install-netbsd.md](Documentation/reference/install-
 
 OpenBSD 8.0/amd64 builds the CLI, the PKCS#11 module and the FLTK GUI from
 packages. See [Documentation/reference/install-openbsd.md](Documentation/reference/install-openbsd.md), including
-the CDE Application Manager entry.
+the CDE Application Manager entry and the remote desktop, SSH X
+forwarding and mDNS host-name sections.
 
 ## 6. FreeBSD
 

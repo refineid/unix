@@ -36,7 +36,7 @@ fn start_controller(
 
 #[cfg(feature = "fltk")]
 fn run_fltk(pair: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let (driver, on_state_change) = refineid_gui_fltk::FltkDriver::create();
+    let (driver, on_state_change) = refineid_gui_fltk::FltkDriver::create()?;
     driver.run(start_controller(on_state_change, pair))?;
     Ok(())
 }
