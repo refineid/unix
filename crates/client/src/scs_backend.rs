@@ -858,7 +858,7 @@ fn sign_p384<T: CardTransport>(
         }
         HashValue::Sha384(digest) => {
             let raw = key
-                .sign_prehashed_sha384_ecdsa(*digest.as_bytes())
+                .sign_prehashed_sha384_ecdsa(*digest)
                 .map_err(sign_failure)?
                 .into_bytes();
             if point

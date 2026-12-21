@@ -296,6 +296,9 @@ where
                 SignError::MalformedSignature => DecryptAuthError::Transport(
                     "card returned a degenerate zero signature".to_owned(),
                 ),
+                SignError::DegenerateDigest => DecryptAuthError::Transport(
+                    "input was rejected as a degenerate digest".to_owned(),
+                ),
                 SignError::UnsupportedKey { scheme, key } => {
                     DecryptAuthError::Transport(format!("{key:?} not supported under {scheme:?}"))
                 }

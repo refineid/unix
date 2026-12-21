@@ -43,7 +43,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use refineid_cms::x509::{DigestCheckError, MessageSignatureAlgorithm, OwnedCert};
+use refineid_cms::x509::{DigestCheckError, OwnedCert, UnvalidatedSignature, VerifiableDigest};
 use refineid_pkcs11::remote::{
     RemoteOffer, RemoteSignError, RemoteTokenSource, SessionCertificate,
 };
@@ -59,7 +59,9 @@ use refineid_rapp_core::remote::{
 };
 use refineid_rapp_core::store::PairingState;
 use refineid_rapp_core::view::{ConsumerAnswer, CustodianView};
-use refineid_remote::{DigestHash, DigestLength, DisplayText, SignatureRequest, SignatureScheme};
+use refineid_remote::{
+    DisplayText, RsaPkcs1Digest, Sha2Digest, SignaturePayload, SignatureRequest,
+};
 
 /// How long one dial browses for the phone beyond its first round: none,
 /// so a dial tries the phones in sight once.
@@ -541,7 +543,7 @@ impl RemoteTokenSource for PhoneSource {
         sender
             .send(SignRequest {
                 pair_id: *pair_id,
-                request: request.clone(),
+                request: *request,
                 context: context.clone(),
                 deadline,
                 asked_at: Instant::now(),
@@ -1219,13 +1221,13 @@ fn checked(
     request: &SignatureRequest,
 ) -> Result<Vec<u8>, Failure> {
     let signature = signed.map_err(Failure::Sign)?;
-    let algorithm =
-        message_algorithm(request.scheme()).ok_or(Failure::Sign(RemoteSignError::Unsupported))?;
+    let digest =
+        verifiable_digest(request.payload()).ok_or(Failure::Sign(RemoteSignError::Unsupported))?;
     let certificate = OwnedCert::from_der(certificate).map_err(|_| Failure::Refused)?;
     match certificate
         .view()
         .spki
-        .verify_digest_signature(algorithm, request.digest(), &signature)
+        .verify_digest_signature(digest, UnvalidatedSignature::new(&signature))
     {
         Ok(()) => Ok(signature),
         Err(DigestCheckError::Refused) => Err(Failure::Refused),
@@ -1233,40 +1235,31 @@ fn checked(
     }
 }
 
-/// The verification profile of a request's scheme; the card signs a
+/// The verifiable digest of a request's payload; the card signs a
 /// digest, and ECDSA comes back as `r || s`.
-const fn message_algorithm(scheme: SignatureScheme) -> Option<MessageSignatureAlgorithm> {
-    match scheme {
-        SignatureScheme::EcdsaHashed(DigestHash::Sha256)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes32) => {
-            Some(MessageSignatureAlgorithm::EcdsaSha256Raw)
+const fn verifiable_digest(payload: SignaturePayload) -> Option<VerifiableDigest> {
+    match payload {
+        SignaturePayload::RsaPkcs1(RsaPkcs1Digest::Sha256(digest)) => {
+            Some(VerifiableDigest::RsaPkcs1Sha256(digest))
         }
-        SignatureScheme::EcdsaHashed(DigestHash::Sha384)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes48) => {
-            Some(MessageSignatureAlgorithm::EcdsaSha384Raw)
+        SignaturePayload::RsaPkcs1(RsaPkcs1Digest::Sha384(digest)) => {
+            Some(VerifiableDigest::RsaPkcs1Sha384(digest))
         }
-        SignatureScheme::EcdsaHashed(DigestHash::Sha512)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes64) => {
-            Some(MessageSignatureAlgorithm::EcdsaSha512Raw)
+        SignaturePayload::RsaPkcs1(RsaPkcs1Digest::Sha512(digest)) => {
+            Some(VerifiableDigest::RsaPkcs1Sha512(digest))
         }
-        SignatureScheme::RsaPkcs1(DigestHash::Sha256) => {
-            Some(MessageSignatureAlgorithm::RsaPkcs1Sha256)
+        SignaturePayload::RsaPssSha256(digest) => Some(VerifiableDigest::RsaPssSha256(digest)),
+        SignaturePayload::EcdsaHashed(Sha2Digest::Sha256(digest)) => {
+            Some(VerifiableDigest::EcdsaSha256(digest))
         }
-        SignatureScheme::RsaPkcs1(DigestHash::Sha384) => {
-            Some(MessageSignatureAlgorithm::RsaPkcs1Sha384)
+        SignaturePayload::EcdsaHashed(Sha2Digest::Sha384(digest)) => {
+            Some(VerifiableDigest::EcdsaSha384(digest))
         }
-        SignatureScheme::RsaPkcs1(DigestHash::Sha512) => {
-            Some(MessageSignatureAlgorithm::RsaPkcs1Sha512)
+        SignaturePayload::EcdsaHashed(Sha2Digest::Sha512(digest)) => {
+            Some(VerifiableDigest::EcdsaSha512(digest))
         }
-        SignatureScheme::RsaPss(DigestHash::Sha256) => {
-            Some(MessageSignatureAlgorithm::RsaPssSha256)
-        }
-        SignatureScheme::EcdsaHashed(DigestHash::Sha224)
-        | SignatureScheme::EcdsaRaw(DigestLength::Bytes28)
-        | SignatureScheme::RsaPkcs1(DigestHash::Sha224)
-        | SignatureScheme::RsaPss(DigestHash::Sha224 | DigestHash::Sha384 | DigestHash::Sha512) => {
-            None
-        }
+        SignaturePayload::EcdsaRaw(digest) => Some(VerifiableDigest::EcdsaRaw(digest)),
+        SignaturePayload::EcdsaHashed(Sha2Digest::Sha224(_)) => None,
     }
 }
 
@@ -1338,7 +1331,7 @@ mod tests {
     use refineid_rapp_core::remote::CardRequest;
     use refineid_rapp_core::session_lock::{SessionLock, session_lock_path};
     use refineid_rapp_core::store::{PairingRecord, PairingStore as _};
-    use refineid_remote::RemoteKeyProfile;
+    use refineid_remote::{RemoteKeyProfile, Sha2Alg, Sha384, UnnamedDigest, UnvalidatedDigest};
 
     fn current_time_ms() -> u64 {
         u64::try_from(
@@ -1362,10 +1355,9 @@ mod tests {
 
     #[test]
     fn a_browser_request_becomes_an_authentication_on_the_named_computer() {
-        let request = SignatureRequest::new(
-            SignatureScheme::EcdsaHashed(DigestHash::Sha384),
-            vec![FILL_BYTE; DIGEST_SHA384_LEN],
-        )
+        let request = SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(Sha384::from_bytes(
+            [FILL_BYTE; DIGEST_SHA384_LEN],
+        )))
         .expect("a registered combination");
         let context = DisplayText::new("alpha-desk".to_owned()).expect("short");
         let CardOperation::BrowserAuthenticate {
@@ -1651,11 +1643,9 @@ mod tests {
 
     #[test]
     fn a_signature_is_handed_on_only_after_it_verifies_under_the_certificate() {
-        let request = SignatureRequest::new(
-            SignatureScheme::EcdsaHashed(DigestHash::Sha384),
-            vec![FILL_BYTE; DIGEST_SHA384_LEN],
-        )
-        .expect("a registered combination");
+        let sha384 = Sha384::from_bytes([FILL_BYTE; DIGEST_SHA384_LEN]);
+        let request = SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(sha384))
+            .expect("a registered combination");
         // A certificate that parses as nothing cannot check the
         // signature: the request is refused, never handed on, and the
         // refusal is no mismatch.
@@ -1670,9 +1660,12 @@ mod tests {
         );
         // A profile the module cannot check is unsupported, not a
         // mismatch.
-        let unchecked = SignatureRequest::new(
-            SignatureScheme::EcdsaHashed(DigestHash::Sha224),
-            vec![FILL_BYTE; DIGEST_SHA224_LEN],
+        let unchecked = SignatureRequest::ecdsa_hashed(
+            Sha2Digest::from_unvalidated(
+                Sha2Alg::Sha224,
+                UnvalidatedDigest::new(&[FILL_BYTE; DIGEST_SHA224_LEN]),
+            )
+            .expect("SHA-224 digest length"),
         )
         .expect("a registered combination");
         assert_eq!(
@@ -1680,8 +1673,26 @@ mod tests {
             Err(Failure::Sign(RemoteSignError::Unsupported))
         );
         assert_eq!(
-            message_algorithm(SignatureScheme::EcdsaHashed(DigestHash::Sha384)),
-            Some(MessageSignatureAlgorithm::EcdsaSha384Raw)
+            verifiable_digest(request.payload()),
+            Some(VerifiableDigest::EcdsaSha384(sha384))
+        );
+        // Raw ECDSA digests carry their unnamed width directly into
+        // verification without inferring a hash name.
+        const DIGEST_SHA256_LEN: usize = 32;
+        let raw_32 = UnnamedDigest::from_unvalidated(UnvalidatedDigest::new(
+            &[FILL_BYTE; DIGEST_SHA256_LEN],
+        ))
+        .expect("32-byte registered digest length");
+        let raw_request = SignatureRequest::ecdsa_raw(raw_32).expect("a registered combination");
+        assert_eq!(
+            verifiable_digest(raw_request.payload()),
+            Some(VerifiableDigest::EcdsaRaw(raw_32))
+        );
+        // Against a valid P-384 certificate, an invalid signature is a
+        // mismatch (never handed on).
+        assert_eq!(
+            checked(Ok(vec![0; ECDSA_P384_SIG_LEN]), CERTIFICATE, &request),
+            Err(Failure::Mismatch)
         );
     }
 
@@ -1989,10 +2000,9 @@ mod tests {
         assert!(source.worker.lock().expect("worker").is_none());
         assert!(source.shared.offer.lock().expect("offer").is_none());
         assert!(source.shared.requests.lock().expect("requests").is_none());
-        let request = SignatureRequest::new(
-            SignatureScheme::EcdsaHashed(DigestHash::Sha384),
-            vec![1; DIGEST_SHA384_LEN],
-        )
+        let request = SignatureRequest::ecdsa_hashed(Sha2Digest::Sha384(Sha384::from_bytes(
+            [1; DIGEST_SHA384_LEN],
+        )))
         .expect("a registered combination");
         let pair_id =
             RemoteSlotId::parse(&"0".repeat(PAIR_ID_HEX_DIGITS)).expect("a pair identifier");

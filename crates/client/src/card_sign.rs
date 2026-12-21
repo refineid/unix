@@ -306,6 +306,8 @@ pub enum SignErrorKind {
     UnexpectedSignatureLength(usize),
     /// Signing input cannot be represented by the card command.
     InputTooLong(usize),
+    /// Signing input was rejected as a degenerate digest sentinel.
+    InvalidSigningInput,
     /// The on-card cert is missing or unparseable.
     CertUnavailable {
         /// Which sign slot the cert read targeted.
@@ -390,6 +392,9 @@ impl fmt::Display for SignErrorKind {
             ),
             Self::InputTooLong(n) => {
                 write!(f, "{n}-byte signing input exceeds the card command length")
+            }
+            Self::InvalidSigningInput => {
+                f.write_str("signing input was rejected as a degenerate digest")
             }
             Self::CertUnavailable { slot, detail } => write!(
                 f,
@@ -477,7 +482,7 @@ fn sign_dispatch_by_alg<T: CardTransport>(
         PublicKeyAlgorithm::Ec(EcCurve::Secp384r1) => {
             let hash_sha384 = Sha384::of(input_bytes);
             let raw = key
-                .sign_prehashed_sha384_ecdsa(*hash_sha384.as_bytes())
+                .sign_prehashed_sha384_ecdsa(hash_sha384)
                 .map_err(sign_err_to_kind)?
                 .into_bytes();
             let pubkey =
@@ -861,6 +866,7 @@ fn sign_err_to_kind<TE: fmt::Display>(e: SignError<TE>) -> SignErrorKind {
         SignError::MalformedSignature => {
             SignErrorKind::Transport("card returned a degenerate zero signature".to_owned())
         }
+        SignError::DegenerateDigest => SignErrorKind::InvalidSigningInput,
         SignError::UnsupportedKey { scheme, key } => {
             SignErrorKind::Transport(format!("{key:?} not supported under {scheme:?}"))
         }

@@ -218,6 +218,14 @@ const PERCENT_ESCAPE_LEN: usize = 3;
 /// the display without one prints `Can't open display:` and the process
 /// dies with a segmentation fault during teardown. The driver therefore
 /// checks before touching the toolkit instead.
+#[cfg(any(
+    test,
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
 fn display_available(display: Option<&str>, wayland_display: Option<&str>) -> bool {
     display.is_some_and(|value| !value.is_empty())
         || wayland_display.is_some_and(|value| !value.is_empty())
