@@ -131,6 +131,10 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertIn("github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready')", body)
                 self.assertEqual(body.count("path: cargo-cache\n"), 2)
                 build = body.index("sh tools/package-with-cache.sh")
+                restore = body[body.index("Restore Cargo dependencies"):build]
+                self.assertIn("digest-mismatch: error", restore)
+                self.assertIn("if: steps.restore.outcome == 'failure'", restore)
+                self.assertIn("run: rm -rf cargo-cache", restore)
                 self.assertLess(body.index("actions/download-artifact@"), build)
                 self.assertGreater(body.index("Save Cargo dependencies"), build)
         self.assertIn("cargo-ubuntu-${{ matrix.arch }}-", jobs["deb"])

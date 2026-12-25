@@ -105,13 +105,19 @@ jobs:
           api="repos/$GITHUB_REPOSITORY/actions"
           runs=$(gh api "$api/workflows/packages.yml/runs?event=workflow_dispatch&status=success&head_sha=$GITHUB_SHA&per_page=100" |
             jq -c --arg branch "$branch" --arg sha "$GITHUB_SHA" \
-              '[.workflow_runs[] | select(.head_branch == $branch and .head_sha == $sha) | .id]')
+              '[.workflow_runs[] | select(.head_branch == $branch and .head_sha == $sha) | .id]') || {
+            echo "::warning::Could not list Cargo cache runs, building from scratch"
+            runs='[]'
+          }
           caches='{}'
           if [ "$runs" != '[]' ]; then
             for platform in ubuntu-amd64 ubuntu-arm64 freebsd-amd64; do
               source=$(gh api "$api/artifacts?name=cargo-$platform-$GITHUB_SHA&per_page=100" |
                 jq -r --argjson runs "$runs" \
-                  '[.artifacts[] | select(.expired == false) | .workflow_run.id | select(IN($runs[]))] | max // empty')
+                  '[.artifacts[] | select(.expired == false) | .workflow_run.id | select(IN($runs[]))] | max // empty') || {
+                  echo "::warning::Could not list Cargo caches for $platform"
+                  continue
+                }
               if [ -n "$source" ]; then
                 caches=$(jq -c --arg platform "$platform" --arg source "$source" \
                   '.[$platform] = $source' <<< "$caches")
@@ -156,6 +162,8 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Restore Cargo dependencies
+        id: restore
+        continue-on-error: true
         if: fromJSON(needs.prepare.outputs.caches)[format('ubuntu-{0}', matrix.arch)]
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -164,6 +172,9 @@ jobs:
           name: cargo-ubuntu-${{ matrix.arch }}-${{ github.sha }}
           path: cargo-cache
           digest-mismatch: error
+      - name: Discard incomplete or unverified cache
+        if: steps.restore.outcome == 'failure'
+        run: rm -rf cargo-cache
       - name: Build packages
         run: sh tools/package-with-cache.sh
       - name: Keep one architecture-independent package
@@ -180,6 +191,7 @@ jobs:
             target/deb/SHA256SUMS.deb-${{ matrix.arch }}
           if-no-files-found: error
       - name: Save Cargo dependencies
+        continue-on-error: true
         if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -204,6 +216,8 @@ jobs:
           persist-credentials: false
           submodules: true
       - name: Restore Cargo dependencies
+        id: restore
+        continue-on-error: true
         if: fromJSON(needs.prepare.outputs.caches)['freebsd-amd64']
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -212,6 +226,9 @@ jobs:
           name: cargo-freebsd-amd64-${{ github.sha }}
           path: cargo-cache
           digest-mismatch: error
+      - name: Discard incomplete or unverified cache
+        if: steps.restore.outcome == 'failure'
+        run: rm -rf cargo-cache
       - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: '15.1'
@@ -236,6 +253,7 @@ jobs:
             dist/SHA256SUMS.freebsd-amd64
           if-no-files-found: error
       - name: Save Cargo dependencies
+        continue-on-error: true
         if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

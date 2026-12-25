@@ -220,9 +220,10 @@ release with packages and a checksum manifest.
 The Ubuntu and FreeBSD build jobs cache dependencies as seven-day GitHub
 Actions artifacts per system and architecture. Only successful manual
 runs of the packages workflow on the same branch can supply a cache.
-The download step verifies the artifact digest.
-Select the build_only option on main before tagging to warm the release
-cache without signing or publishing. Leave republish_pages off.
+The download step verifies the artifact digest. A failed lookup or
+download falls back to a clean build and discards any partial files.
+Select the `build_only` option on `main` before tagging to warm the release
+cache without signing or publishing. Leave `republish_pages` off.
 Tags can restore the main cache and never save a release build. A cold
 cache still builds all packages.
 
