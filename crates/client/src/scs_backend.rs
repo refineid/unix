@@ -800,7 +800,7 @@ fn sign_rsa<T: CardTransport>(
             .map_err(sign_failure)?
             .into_bytes(),
     };
-    let public = extract_rsa_public_key(cert.spki.as_der()).ok_or_else(|| {
+    let public = extract_rsa_public_key(&cert.spki.to_der()).ok_or_else(|| {
         BackendFailure::SigningUnavailable("card certificate unavailable".to_owned())
     })?;
     let verified = match &planned.value {

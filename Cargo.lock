@@ -1761,6 +1761,7 @@ dependencies = [
  "hmac",
  "refineid-apdu",
  "refineid-ber",
+ "refineid-cms",
  "refineid-pkcs15",
  "sha2",
  "subtle",
@@ -1998,6 +1999,7 @@ dependencies = [
  "pcsc",
  "refineid-apdu",
  "refineid-atr",
+ "refineid-pkcs15",
  "zeroize",
 ]
 

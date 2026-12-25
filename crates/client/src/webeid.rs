@@ -1233,7 +1233,7 @@ fn sign_and_verify_digest<T: CardTransport>(
             }
         }
         WebEidKeyProfile::RsaPkcs1 => {
-            let public = extract_rsa_public_key(cert.spki.as_der())
+            let public = extract_rsa_public_key(&cert.spki.to_der())
                 .ok_or_else(|| WebEidError::fatal("RSA public key unavailable"))?;
             if scheme == PinReferenceScheme::Organizational
                 && hash_function != WebEidHashFunction::Sha256

@@ -152,7 +152,7 @@ pub(crate) fn verify_offline(options: &VerifyOptions) -> Result<VerifyReport, Ve
     })?;
     let cert = cert_owned.view();
     let cert_subject_cn = cert.subject.common_name();
-    let Some(pubkey) = extract_rsa_public_key(cert.spki.as_der()) else {
+    let Some(pubkey) = extract_rsa_public_key(&cert.spki.to_der()) else {
         return Err(VerifyErrorKind::CertNotRsa(options.cert.clone()));
     };
 

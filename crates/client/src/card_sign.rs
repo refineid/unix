@@ -466,7 +466,7 @@ fn sign_dispatch_by_alg<T: CardTransport>(
 ) -> Result<(Vec<u8>, LocalVerifyOutcome), SignErrorKind> {
     match cert.spki.algorithm() {
         PublicKeyAlgorithm::Rsa { .. } => {
-            let pubkey = extract_rsa_public_key(cert.spki.as_der())
+            let pubkey = extract_rsa_public_key(&cert.spki.to_der())
                 .ok_or(SignErrorKind::UnsupportedKeyType(slot))?;
             let raw = key
                 .sign_prehashed_sha256_rsa(input_sha256)
