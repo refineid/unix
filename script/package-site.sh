@@ -24,7 +24,7 @@ DOC="$(dirname "$0")/../Documentation/reference/packages.md"
 commands() {
     awk -v heading="$1" '
         $0 == heading { in_section = 1; next }
-        in_section && /^#/ { exit }
+        in_section && !in_block && /^#/ { exit }
         in_section && /^```sh$/ { in_block = 1; next }
         in_block && /^```$/ { exit }
         in_block { print }
@@ -132,6 +132,9 @@ h2 { font-size: 1.15rem; margin-top: 2rem; }
 <body>
 <h1>RefineID packages</h1>
 <p>Signed package repositories for the RefineID smart card software on Ubuntu and FreeBSD. Source, issues and the full installation notes are at <a href="https://github.com/refineid/unix">github.com/refineid/unix</a>.</p>
+<p>Already installed? Keep the trusted key and change just the repository URL.
+For a first installation, verify the key fingerprint or digest with the maintainer
+through a separate trusted channel before adding the repository.</p>
 <h2>Ubuntu 26.04</h2>
 <p>Newest version: $ubuntu_newest</p>
 <pre>$ubuntu_commands</pre>

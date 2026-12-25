@@ -1,24 +1,43 @@
 # Packages
 
-RefineID publishes signed package repositories at `https://pkg.refineid.fi`,
-one path per distribution: `/ubuntu` for Ubuntu 26.04 LTS (amd64, arm64)
-and `/freebsd` for FreeBSD 15 (amd64). `/debian` is reserved for Debian.
-A new release arrives through `apt update && apt upgrade` and
-`pkg upgrade`. Official Debian and Ubuntu archives and a FreeBSD port
-are later goals, not this plan.
+The package site is `https://refineid.github.io/unix/`. Each distribution
+has its own path and native repository layout. Package managers follow
+the signed indexes, so clients can keep the same repository URL across
+package versions.
+
+| Path under `/unix/` | Format and targets |
+| --- | --- |
+| `freebsd/` | FreeBSD pkg, one catalogue per ABI, currently FreeBSD 15 amd64 |
+| `ubuntu/` | APT, currently Ubuntu 26.04 LTS (resolute) amd64 and arm64 |
+| `debian/` | Reserved for Debian builds with their own suites and dependencies |
+| `sunos/` | Reserved for a future SunOS target |
+
+Only add a distribution to the site once its packages and indexes can be
+built and verified. Keep the platform outside the file name when its
+native packaging convention already identifies the target in the path.
 
 ## Install
+
+For an existing installation, keep the trusted key and change just the
+repository URL in the source file below. On FreeBSD, run
+`pkg update -f -r refineid` and `pkg rquery -r refineid '%n-%v'` to
+confirm the new catalogue verifies and lists RefineID before upgrading.
+On Ubuntu run `sudo apt update` and `apt policy refineid`. Stop on any
+TLS or signature error and check the URL and trusted key.
+
+For a first installation, obtain the expected key fingerprint or digest
+from a trusted maintainer channel independent of the download site.
 
 ### Ubuntu 26.04
 
 ```sh
 sudo install -d -m 0755 /etc/apt/keyrings
-sudo curl -fsSLo /etc/apt/keyrings/refineid.asc https://pkg.refineid.fi/ubuntu/refineid.asc
+sudo curl -fsSLo /etc/apt/keyrings/refineid.asc https://refineid.github.io/unix/ubuntu/refineid.asc
 gpg --show-keys --with-fingerprint /etc/apt/keyrings/refineid.asc
-# Verify the displayed fingerprint against the published key fingerprint on https://pkg.refineid.fi/
+# Compare this fingerprint with the independently verified fingerprint before continuing.
 sudo tee /etc/apt/sources.list.d/refineid.sources >/dev/null <<'EOF'
 Types: deb
-URIs: https://pkg.refineid.fi/ubuntu
+URIs: https://refineid.github.io/unix/ubuntu
 Suites: resolute
 Components: main
 Signed-By: /etc/apt/keyrings/refineid.asc
@@ -31,7 +50,7 @@ The same source as one line, in `/etc/apt/sources.list.d/refineid.list`
 instead of `refineid.sources`:
 
 ```
-deb [signed-by=/etc/apt/keyrings/refineid.asc] https://pkg.refineid.fi/ubuntu resolute main
+deb [signed-by=/etc/apt/keyrings/refineid.asc] https://refineid.github.io/unix/ubuntu resolute main
 ```
 
 `curl` is `sudo apt install curl` where it is missing. `refineid` installs
@@ -80,12 +99,12 @@ As root:
 
 ```sh
 mkdir -p /usr/local/etc/pkg/keys /usr/local/etc/pkg/repos
-fetch -o /usr/local/etc/pkg/keys/refineid.pub https://pkg.refineid.fi/freebsd/refineid.pub
+fetch -o /usr/local/etc/pkg/keys/refineid.pub https://refineid.github.io/unix/freebsd/refineid.pub
 sha256 /usr/local/etc/pkg/keys/refineid.pub
-# Verify the SHA-256 digest against the published key digest on https://pkg.refineid.fi/
+# Compare this digest with the independently verified SHA-256 digest before continuing.
 cat > /usr/local/etc/pkg/repos/refineid.conf <<'EOF'
 refineid: {
-  url: "https://pkg.refineid.fi/freebsd/${ABI}",
+  url: "https://refineid.github.io/unix/freebsd/${ABI}",
   signature_type: "pubkey",
   pubkey: "/usr/local/etc/pkg/keys/refineid.pub",
   enabled: yes
@@ -189,15 +208,22 @@ valid time of day as `HHMM`; any other tag fails the run before a build.
 | `repository` | Ubuntu runner and the FreeBSD VM, environment `packages` | verifies fresh artifacts and release checksums before signing, builds the signed repositories with `script/package-repo.sh`, writes the front page (including key fingerprints/digests) with `script/package-site.sh`, and uploads the site as the Pages artifact |
 | `deploy` | Ubuntu runner, environment `github-pages` | deploys the artifact to GitHub Pages on tag pushes (or on a manual run when `republish_pages=true`) |
 
-A manual run builds and signs the packages and keeps them as workflow
-artifacts without creating a release; set `republish_pages=true` when
-republishing a change to the front page or the repository scripts from
-the existing releases without stamping a release.
+Run the workflow from `main` with `republish_pages=false` to test the
+freshly built signed repositories before the first release. The Pages
+artifact remains in Actions. This creates no release or deployment.
+With `republish_pages=true`, the workflow rebuilds the published site
+from existing releases only. This requires at least one published
+release with packages and a checksum manifest.
 
 Each build uses the exact `core/` Git submodule commit pinned in the
 checked-out tree, and the release notes record it.
 
-Repository layout:
+Each path below is relative to `https://refineid.github.io/unix/`.
+For example, FreeBSD expands `freebsd/${ABI}` to
+`freebsd/FreeBSD:15:amd64`. A package is served as
+`freebsd/FreeBSD:15:amd64/All/refineid-26.11.7.905.pkg`. Ubuntu serves
+the command line package as
+`ubuntu/pool/main/r/refineid/refineid-cli_26.11.7.905_amd64.deb`.
 
 ```
 ubuntu/refineid.asc                    public key (OpenPGP, armored)
@@ -219,6 +245,11 @@ it exports before the job continues: `gpgv` on `InRelease` and
 `Release.gpg`, and `pkg update` plus `pkg rquery` from the signed
 FreeBSD repository.
 
+FreeBSD's `pkg repo` signs the catalogue with the RSA private key. The
+catalogue records package checksums. The client verifies the catalogue
+with its pinned public key and checks fetched packages against those
+checksums. A standalone release file lacks that catalogue verification.
+
 ## Secrets
 
 Both secrets are environment secrets of the `packages` environment, so
@@ -230,6 +261,12 @@ only the `repository` job sees them.
 | `PKG_SIGNING_KEY` | PEM RSA 4096 private key |
 
 ## One-time setup
+
+For a migration, reuse the existing signing keys. Compare the dry run's
+`freebsd/refineid.pub.sha256` with `sha256 -q /usr/local/etc/pkg/keys/refineid.pub`
+on a trusted installation and check `ubuntu/refineid.asc.fingerprint`
+against the installed APT key. If either differs, resolve the signing key
+change before publishing. Steps 1 and 2 are for a new repository.
 
 1. Create the apt signing key on an offline machine:
 
@@ -258,21 +295,19 @@ only the `repository` job sees them.
 
    Keep an offline copy of both files, then delete them from the machine.
 
-4. Settings > Pages: source "GitHub Actions", custom domain
-   `pkg.refineid.fi`, "Enforce HTTPS" once the certificate is issued.
-   In Settings > Environments > `github-pages`, add the tag pattern `v*`
-   to the deployment branches and tags: Pages deploys from the tag.
+4. Under Settings > Pages, choose GitHub Actions as the publishing source
+   and leave the custom domain empty. Under Settings > Environments >
+   `github-pages`, allow deployments from `main` and release tags matching
+   `v*`. The deployment artifact contains `index.html`, `freebsd/` and
+   `ubuntu/` at its root. GitHub Pages supplies the `/unix/` prefix.
 
-5. DNS: a `CNAME` record `pkg.refineid.fi` pointing at
-   `refineid.github.io`. Verifying `pkg.refineid.fi` for the organization
-   (organization Settings > Pages > Verified domains, a `TXT` record)
-   keeps any other repository from claiming the name.
+5. Run the workflow manually from `main` with `republish_pages=false`.
+   Inspect the generated site and verify both signing keys. Publish the
+   fingerprints independently alongside the installation instructions.
 
-6. Publish the two fingerprints from steps 1 and 2 on the beta page next
-   to the install snippets.
-
-7. Run the workflow manually from `main` (Actions > packages > Run
-   workflow) as the dry run, then push the first tag.
+6. Push the first release tag as described above. Check
+   `https://refineid.github.io/unix/` and test both package managers with
+   their existing trusted keys before migrating clients.
 
 ## Rotating a key
 
