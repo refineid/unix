@@ -25,6 +25,7 @@ polkit_visibility_stop()
 polkit_visibility_start()
 (
     set -eu
+    set -o pipefail
     # Keep the boot defaults restrictive until the replacement is verified.
     polkit_visibility_stop || exit 1
     gid=$(id -g polkitd)
@@ -33,7 +34,7 @@ polkit_visibility_start()
         $1 == "polkitd" && $3 == g && ($4 == "" || $4 == "polkitd") { found++ }
         END { exit found != 1 }
     ' || { echo "polkitd needs a dedicated group" >&2; exit 1; }
-    owners=$(getent passwd | awk -F: -v g="$gid" '$4 == g {print $1}')
+    owners=$(getent passwd | awk -F: -v g="$gid" '$4 == g {print $1}') || exit 1
     [ "$owners" = polkitd ] || exit 1
 
     kldload -n mac_seeotheruids || exit 1

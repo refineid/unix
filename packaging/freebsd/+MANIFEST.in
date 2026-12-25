@@ -21,8 +21,9 @@ enables Bluetooth LE on USB Bluetooth adapters:
   service pcscd restart
   service devd restart
 
-Keep pcscd authorization enabled. Check reader access with pcsc_scan -r
-in an active local desktop session. On hardened desktops see
+Check sysrc -n pcscd_flags before starting pcscd. A retained
+--disable-polkit lets other accounts use your card. Check reader access
+with pcsc_scan -r in an active local desktop session. See
 https://github.com/refineid/unix/blob/main/Documentation/reference/install-freebsd.md
 EOD
   },
