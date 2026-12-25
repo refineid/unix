@@ -89,6 +89,7 @@ pub mod pin_activate;
 pub mod pin_change;
 pub mod pin_unblock;
 pub mod reader_keyboard;
+pub mod reader_mode;
 pub mod scs;
 pub(crate) mod util;
 mod verb;
