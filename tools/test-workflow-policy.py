@@ -119,6 +119,23 @@ class WorkflowPolicyTests(unittest.TestCase):
                             f"{name}:{job_name} must check out the core submodule",
                         )
 
+    def test_package_cache_stays_in_build_jobs(self) -> None:
+        jobs = split_jobs(self.workflows["packages.yml"])
+        for name, body in jobs.items():
+            with self.subTest(job=name):
+                if name not in ("deb", "freebsd"):
+                    self.assertNotIn("actions/cache/", body)
+                    self.assertNotIn("package-with-cache.sh", body)
+                    continue
+                self.assertIn("hashFiles('Cargo.lock'", body)
+                self.assertIn("github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready')", body)
+                self.assertEqual(body.count("path: cargo-cache\n"), 2)
+                build = body.index("sh tools/package-with-cache.sh")
+                self.assertLess(body.index("actions/cache/restore@"), build)
+                self.assertGreater(body.index("actions/cache/save@"), build)
+        self.assertIn("ubuntu-26.04-${{ matrix.arch }}-", jobs["deb"])
+        self.assertIn("freebsd-15.1-amd64-", jobs["freebsd"])
+
     def test_track_core_and_flake_update_isolate_writes_from_builds(self) -> None:
         for name in ("track-core-main.yml", "flake-update.yml"):
             text = self.workflows[name]

@@ -98,7 +98,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git rustup build-essential cmake pkg-config dpkg-dev \
+            ca-certificates git rustup zstd build-essential cmake pkg-config dpkg-dev \
             libpcsclite-dev libgtk-4-dev libgtk-3-dev libpango1.0-dev libcairo2-dev \
             libfontconfig-dev libx11-dev libxext-dev libxinerama-dev \
             libxcursor-dev libxrender-dev libxfixes-dev libxft-dev libxi-dev \
@@ -109,8 +109,15 @@ jobs:
           submodules: true
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal
+      - name: Restore Cargo dependencies
+        id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cargo-cache
+          key: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-${{ github.run_id }}
+          restore-keys: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-
       - name: Build packages
-        run: script/package-deb.sh
+        run: sh tools/package-with-cache.sh
       - name: Keep one architecture-independent package
         if: matrix.arch != 'amd64'
         run: rm -f target/deb/*_all.deb
@@ -124,6 +131,12 @@ jobs:
             target/deb/*.deb
             target/deb/SHA256SUMS.deb-${{ matrix.arch }}
           if-no-files-found: error
+      - name: Save Cargo dependencies
+        if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cargo-cache
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   freebsd:
     name: FreeBSD 15 amd64
@@ -136,6 +149,13 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+      - name: Restore Cargo dependencies
+        id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cargo-cache
+          key: pkg-cargo-v1-freebsd-15.1-amd64-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-${{ github.run_id }}
+          restore-keys: pkg-cargo-v1-freebsd-15.1-amd64-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-
       - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: '15.1'
@@ -147,7 +167,7 @@ jobs:
               wayland libxkbcommon dbus mesa-libs libX11 libXext libXinerama \
               libXcursor libXrender libXfixes libXft libXi libXrandr
           run: |
-            script/package-freebsd.sh
+            sh tools/package-with-cache.sh
             mkdir -p dist
             mv target/freebsd/*.pkg dist/
             (cd dist && for f in *.pkg; do printf '%s  %s\n' "$(sha256 -q "$f")" "$f"; done | sort -k2) > dist/SHA256SUMS.freebsd-amd64
@@ -159,6 +179,12 @@ jobs:
             dist/*.pkg
             dist/SHA256SUMS.freebsd-amd64
           if-no-files-found: error
+      - name: Save Cargo dependencies
+        if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cargo-cache
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
 
   release:
     name: GitHub Release

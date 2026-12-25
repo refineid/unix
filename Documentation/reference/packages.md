@@ -215,6 +215,22 @@ With `republish_pages=true`, the workflow rebuilds the published site
 from existing releases only. This requires at least one published
 release with packages and a checksum manifest.
 
+### Cargo dependency cache
+
+The Ubuntu and FreeBSD build jobs use separate GitHub Actions caches per
+system and architecture. Manual runs populate the cache on their branch.
+Run the workflow on main before tagging to warm the cache for releases.
+Tags can restore the main cache and never save a release build. A cold
+cache still builds all packages.
+
+The key covers the Cargo lockfile, workspace profile, toolchain selection,
+cache script and workflow. The guest also checks its compiler versions,
+workspace path and installed packages before restoring native outputs.
+The cache contains registry indexes, downloaded crates and third-party
+release dependencies. Each build compiles the Unix and Core path crates
+from the checkout. Packaging, checksum verification and signing run
+independently of cache hits.
+
 Each build uses the exact `core/` Git submodule commit pinned in the
 checked-out tree, and the release notes record it.
 
