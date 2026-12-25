@@ -115,7 +115,10 @@ pkg install refineid
 ```
 
 The package depends on pcsc-lite, libccid, p11-kit and nss. Installing it
-enables pcscd with `--disable-polkit` in `/etc/rc.conf`, adds a devd rule
+enables pcscd in `/etc/rc.conf` and preserves `pcscd_flags`. Check for a
+previous `--disable-polkit` setting and follow the
+[FreeBSD authorization guide](install-freebsd.md#2-smart-card-daemon)
+before restarting the service. The package adds a devd rule
 that enables Bluetooth LE on every USB Bluetooth adapter attach
 ([install-freebsd.md](install-freebsd.md), "Bluetooth") and enables LE
 on adapters already attached. pkg kills any daemon a package script

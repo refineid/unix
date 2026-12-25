@@ -34,30 +34,106 @@ For KDE Plasma 6 or GNOME 47, install `plasma6-plasma` or `gnome` with
 
 ## 2. Smart-card daemon
 
+Keep polkit enabled. The stock FreeBSD 15.1 pcsc-lite package supports
+polkit with ConsoleKit. Its default rules allow the active local desktop
+to access the service and card. A service account or a separate SSH
+session can be denied even when the same user has a desktop open.
+
+Check the installed package and current flags as root.
+
 ```sh
+pkg query '%n %Ok=%Ov' pcsc-lite | grep POLKIT
 sysrc pcscd_enable=YES
-sysrc pcscd_flags="--disable-polkit"
-service pcscd start
+sysrc -n -q pcscd_flags || true
 ```
 
-With polkit enabled, a client outside a logind seat gets "Service not
-available"; FreeBSD has no logind, so polkit is disabled.
+Look for `POLKIT=on`. The RefineID installer preserves `pcscd_flags`.
+If the **only** flag is `--disable-polkit`, remove it with
+`sysrc -x pcscd_flags`. If other flags are present, edit the setting
+to remove just that option. Disabling authorization on a shared socket
+can let other local accounts send commands to an inserted card and
+exhaust its PIN or PUK retries.
 
-**Security note on multi-user hosts:** running `pcscd` with
-`--disable-polkit` lets any local account (including service accounts and
-SSH sessions) communicate with the smart card. While a PIN cannot be read
-from the card, another local account can read public holder certificates
-and send raw APDU `VERIFY` attempts to exhaust PIN 1 / PIN 2 / PUK retry
-counters and lock the card (RefineID's retry floor protects only RefineID
-clients). On multi-user systems, restrict access to the `pcscd` socket or
-remove the card when unattended.
+Start the service with `service pcscd start`, or restart it after a
+configuration change. If a restart races with shutdown, wait for
+`service pcscd status` to report that it has stopped before starting
+it again. The generic libccid driver supports the ACS ACR39U.
 
-The generic CCID driver, libccid, serves the ACS ACR39U as it serves other
-CCID readers; the ACS driver is not needed for it.
+### Verify authorization
 
-`pcsc_scan -r` lists the reader. If `service pcscd restart` answers
-"already running?" after a crash, stop it, remove `/var/run/pcscd.pid`,
-and start it again.
+Run these commands **in the active desktop terminal** as the card user.
+The two checks should exit successfully and the last command should list
+the attached reader interfaces. No card or PIN is required.
+
+```sh
+pkcheck --action-id org.debian.pcsc-lite.access_pcsc --process "$$"
+pkcheck --action-id org.debian.pcsc-lite.access_card --process "$$"
+pcsc_scan -r
+```
+
+Repeat from an unrelated unprivileged account outside the desktop.
+Expect both checks to deny access (exit 1) and no reader list. A client
+may report an RPC transport error when authorization fails. Use
+`ck-list-sessions` to check for an active local ConsoleKit session.
+
+### Hardened FreeBSD desktops
+
+If `pkcheck` reports `get_kinfo_proc() failed` for a live desktop
+process, check `sysctl security.bsd.see_other_uids security.bsd.see_other_gids`.
+At zero, these controls can hide the requesting process from `polkitd`.
+Adding a polkit rule cannot repair a failed process lookup.
+
+For a **FreeBSD 15.1 desktop with both controls set to zero** and a
+dedicated `polkitd` group, the optional
+[polkit_visibility service](../../packaging/freebsd/polkit_visibility)
+uses [mac_seeotheruids(4)](https://man.freebsd.org/cgi/man.cgi?query=mac_seeotheruids&sektion=4)
+to keep other users' processes and sockets hidden. The exception applies
+to **every process with the polkitd group**, including supplementary
+members. Reserve that group for the daemon. Review existing access policies
+and group assignments before using this example.
+
+The [kernel](https://github.com/freebsd/freebsd-src/blob/releng/15.1/sys/kern/kern_prot.c)
+checks MAC and BSD visibility separately. The service runs after the
+last boot-time sysctl load and before pcscd. It loads the module,
+checks its settings, exempts the dedicated group, then changes both BSD
+switches to 1 at runtime. The MAC policy still separates different users.
+It allows processes with the same real UID to see each other even if they
+have no group in common. It leaves jail visibility unchanged.
+
+Keep both BSD values at zero in `/etc/sysctl.conf` so a missing service
+or a failed module load leaves the original restrictions in place.
+Leave the module loaded while the BSD controls are relaxed. The package
+does not install the policy. To opt in, run the following as root from
+a reviewed source checkout on a host without an existing
+`mac_seeotheruids` policy or a service of that name.
+
+```sh
+install -o root -g wheel -m 0555 packaging/freebsd/polkit_visibility \
+    /usr/local/etc/rc.d/polkit_visibility
+service polkit_visibility start
+sysctl security.mac.seeotheruids
+sysctl security.bsd.see_other_uids security.bsd.see_other_gids
+```
+
+Confirm that `enabled` and `specificgid_enabled` are 1,
+`primarygroup_enabled` is 0 and `specificgid` matches `id -g polkitd`.
+Repeat the authorization checks above. As root, use a live desktop PID
+to verify that the daemon account can see it while an unrelated account
+cannot. For example, on Xfce with one panel process, only the first
+`ps` should report the panel.
+
+```sh
+pid=$(pgrep -xo xfce4-panel)
+su -m polkitd -c "ps -o comm= -p $pid"
+su -m nobody -c "ps -o comm= -p $pid"
+```
+
+Repeat these checks after a reboot. If you reload `/etc/sysctl.conf`
+manually, start the policy service again. To roll back, first run
+`service polkit_visibility stop`, verify both BSD values are zero,
+then remove the installed service file. The module can then be unloaded
+with `kldunload mac_seeotheruids` if no other configuration uses it.
+Desktop access may again fail while polkit cannot inspect clients.
 
 ### A reader that does not appear
 
