@@ -1462,7 +1462,7 @@ mod tests {
         offering
             .remote_offer(&context, now)
             .certificate()
-            .map(refineid_pkcs11::remote::SessionCertificate::to_der)
+            .map(SessionCertificate::to_der)
     }
 
     #[test]

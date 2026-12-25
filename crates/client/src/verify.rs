@@ -241,7 +241,7 @@ mod tests {
         let cert = OwnedCert::from_der(&der).map_err(|e| format!("parse: {e}"))?;
         let view = cert.view();
         Ok((
-            view.tbs_der.to_vec(),
+            view.tbs_der().into_owned(),
             view.signature_bits.as_bytes().to_vec(),
         ))
     }
