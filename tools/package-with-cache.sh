@@ -54,6 +54,13 @@ done <target/local-names
 cargo clean --release "$@"
 mkdir -p cargo-cache
 cp target/environment cargo-cache/environment
-tar -cf cargo-cache/deps.tar target/cargo-home/registry/cache target/cargo-home/registry/index \
-    target/release/.fingerprint target/release/build target/release/deps
+# Recent Cargo stores each dependency's outputs and fingerprints under
+# build/. Older toolchains keep them in two sibling directories.
+set -- target/release/build
+for dir in target/release/.fingerprint target/release/deps; do
+    if [ -d "$dir" ]; then
+        set -- "$@" "$dir"
+    fi
+done
+tar -cf cargo-cache/deps.tar target/cargo-home/registry/cache target/cargo-home/registry/index "$@"
 echo ready >cargo-cache-ready
