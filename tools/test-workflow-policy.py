@@ -127,7 +127,7 @@ class WorkflowPolicyTests(unittest.TestCase):
                     self.assertNotIn("actions/cache/", body)
                     self.assertNotIn("package-with-cache.sh", body)
                     continue
-                self.assertIn("hashFiles('Cargo.lock'", body)
+                self.assertEqual(body.count("${{ github.sha }}"), 2)
                 self.assertIn("github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready')", body)
                 self.assertEqual(body.count("path: cargo-cache\n"), 2)
                 build = body.index("sh tools/package-with-cache.sh")

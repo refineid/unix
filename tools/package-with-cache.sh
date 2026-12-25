@@ -39,10 +39,11 @@ fi
 
 echo "Building Cargo dependencies from scratch"
 "$package"
+[ "$PACKAGE_BUILD_EVENT" = workflow_dispatch ] || exit 0
 
 # Remove every path package, including the pinned Core checkout. Only
 # registry downloads, indexes and third-party build outputs go to Actions.
-cargo tree --workspace --locked --offline --prefix none --format '{p}' >target/tree
+cargo tree --workspace --locked --offline --edges normal,build --prefix none --format '{p}' >target/tree
 awk '$3 ~ /^\(\// {print $1}' target/tree >target/local-crates
 sort -u target/local-crates >target/local-names
 set --

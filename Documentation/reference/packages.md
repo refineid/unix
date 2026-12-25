@@ -223,8 +223,9 @@ Run the workflow on main before tagging to warm the cache for releases.
 Tags can restore the main cache and never save a release build. A cold
 cache still builds all packages.
 
-The key covers the Cargo lockfile, workspace profile, toolchain selection,
-cache script and workflow. The guest also checks its compiler versions,
+The cache key includes the exact Git commit, covering the lockfile,
+workspace, Core revision and build scripts. A tag can reuse a dry run of
+that same commit. The guest also checks its compiler versions,
 workspace path and installed packages before restoring native outputs.
 The cache contains registry indexes, downloaded crates and third-party
 release dependencies. Each build compiles the Unix and Core path crates

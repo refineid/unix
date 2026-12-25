@@ -33,6 +33,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
+  PACKAGE_BUILD_EVENT: ${{ github.event_name }}
 
 jobs:
   prepare:
@@ -114,8 +115,8 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: cargo-cache
-          key: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-${{ github.run_id }}
-          restore-keys: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-
+          key: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ github.sha }}-
       - name: Build packages
         run: sh tools/package-with-cache.sh
       - name: Keep one architecture-independent package
@@ -154,12 +155,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: cargo-cache
-          key: pkg-cargo-v1-freebsd-15.1-amd64-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-${{ github.run_id }}
-          restore-keys: pkg-cargo-v1-freebsd-15.1-amd64-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'tools/package-with-cache.sh', '.github/workflows/packages.yml') }}-
+          key: pkg-cargo-v1-freebsd-15.1-amd64-${{ github.sha }}-${{ github.run_id }}
+          restore-keys: pkg-cargo-v1-freebsd-15.1-amd64-${{ github.sha }}-
       - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: '15.1'
-          envs: REFINEID_BUILD_NUMBER
+          envs: REFINEID_BUILD_NUMBER PACKAGE_BUILD_EVENT
           prepare: |
             pkg install -y git rust pkgconf cmake ninja evdev-proto \
               pcsc-lite libccid p11-kit nss xdg-desktop-portal-gtk \
