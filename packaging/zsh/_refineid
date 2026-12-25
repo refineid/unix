@@ -26,7 +26,7 @@ _refineid() {
         'phone:show the paired phone'
         'verify:verify a raw signature offline'
         'cert:print a certificate or walk its chain'
-        'reader:show or set an ACS reader'\''s keyboard mode'
+        'reader:configure reader keyboard and contact/NFC sharing'
         'expert:list the advanced commands'
         'help:list the commands'
       )
@@ -293,18 +293,25 @@ _refineid_reader() {
     local -a verbs
     verbs=(
       'keyboard:show or set an ACS reader'\''s keyboard mode'
+      'mode:show or set ACR1581 contact and NFC sharing'
       'help:show the reader commands'
     )
     _describe -t verbs 'reader command' verbs
     return
   fi
   local verb
-  verb=$(_refineid_expand "$words[2]" keyboard)
+  verb=$(_refineid_expand "$words[2]" keyboard mode)
   case $verb in
     keyboard)
       shift words; (( CURRENT-- ))
       _arguments \
         '1:mode:(status on off)' \
+        '--reader[narrow to readers whose name contains S]:substring'
+      ;;
+    mode)
+      shift words; (( CURRENT-- ))
+      _arguments \
+        '1:mode:(status share exclusive)' \
         '--reader[narrow to readers whose name contains S]:substring'
       ;;
   esac

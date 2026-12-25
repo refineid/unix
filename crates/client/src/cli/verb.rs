@@ -70,6 +70,8 @@ pub enum VerbTag {
     /// `reader keyboard` -- ACS reader host-interface
     /// (keyboard wedge) status / control.
     ReaderKeyboard,
+    /// ACS contact and contactless interface sharing.
+    ReaderMode,
     /// `verify` -- offline RSA-PKCS#1 v1.5 signature verify.
     Verify,
     /// `cert show` -- pretty-print a DER/PEM cert.
@@ -109,6 +111,7 @@ impl VerbTag {
             Self::PinChange => "pin change",
             Self::PinUnblock => "pin unblock",
             Self::ReaderKeyboard => "reader keyboard",
+            Self::ReaderMode => "reader mode",
             Self::Verify => "verify",
             Self::CertShow => "cert show",
             Self::CertChain => "cert chain",
@@ -145,6 +148,7 @@ impl VerbTag {
         Self::CertShow,
         Self::CertChain,
         Self::ReaderKeyboard,
+        Self::ReaderMode,
     ];
 
     /// A few words on what the subcommand does: its line in the short
@@ -173,6 +177,7 @@ impl VerbTag {
             Self::CertShow => "print a certificate",
             Self::CertChain => "walk a certificate chain to its root",
             Self::ReaderKeyboard => "show or set an ACS reader's keyboard mode",
+            Self::ReaderMode => "show or set ACR1581 contact and NFC sharing",
         }
     }
 
@@ -202,6 +207,7 @@ impl VerbTag {
             Self::CertShow => super::cert_show::HELP,
             Self::CertChain => super::cert_chain::HELP,
             Self::ReaderKeyboard => super::reader_keyboard::HELP,
+            Self::ReaderMode => super::reader_mode::HELP,
         }
     }
 
@@ -276,6 +282,7 @@ impl VerbTag {
             Self::PinActivate => Verb::PinActivate(super::pin_activate::ActivateArgs::parse(rest)?),
             Self::PinChange => Verb::PinChange(super::pin_change::ChangePinArgs::parse(rest)?),
             Self::PinUnblock => Verb::PinUnblock(super::pin_unblock::UnblockPinArgs::parse(rest)?),
+            Self::ReaderMode => Verb::ReaderMode(super::reader_mode::ReaderModeArgs::parse(rest)?),
             Self::ReaderKeyboard => {
                 Verb::ReaderKeyboard(super::reader_keyboard::ReaderKeyboardArgs::parse(rest)?)
             }
@@ -332,6 +339,8 @@ pub enum Verb {
     PinUnblock(super::pin_unblock::UnblockPinArgs),
     /// `reader keyboard` -- ACS reader host-interface control.
     ReaderKeyboard(super::reader_keyboard::ReaderKeyboardArgs),
+    /// ACS contact and contactless interface sharing.
+    ReaderMode(super::reader_mode::ReaderModeArgs),
     /// `verify` -- offline signature verify.
     Verify(super::verify::VerifyArgs),
     /// `cert show` -- pretty-print a cert file.
@@ -374,6 +383,7 @@ impl Verb {
             Self::PinChange(_) => VerbTag::PinChange,
             Self::PinUnblock(_) => VerbTag::PinUnblock,
             Self::ReaderKeyboard(_) => VerbTag::ReaderKeyboard,
+            Self::ReaderMode(_) => VerbTag::ReaderMode,
             Self::Verify(_) => VerbTag::Verify,
             Self::CertShow(_) => VerbTag::CertShow,
             Self::CertChain(_) => VerbTag::CertChain,
@@ -405,6 +415,7 @@ impl Verb {
             Self::PinChange(a) => a.run(verbose),
             Self::PinUnblock(a) => a.run(verbose),
             Self::ReaderKeyboard(a) => a.run(verbose),
+            Self::ReaderMode(a) => a.run(verbose),
             Self::Verify(a) => a.run(),
             Self::CertShow(a) => a.run(),
             Self::CertChain(a) => a.run(),
@@ -809,6 +820,7 @@ mod tests {
                 VerbTag::Verify,
             ),
             (vec!["r", "k"], VerbTag::ReaderKeyboard),
+            (vec!["r", "m"], VerbTag::ReaderMode),
             (vec!["card", "em"], VerbTag::CardEmrtd),
             (
                 vec!["card", "sign-a", "--in", "/i", "--out", "/o"],

@@ -351,6 +351,14 @@ pub const fn arguments(tag: VerbTag) -> Arguments {
                 },
             ],
         },
+        VerbTag::ReaderMode => Arguments {
+            positionals: &[Positional {
+                name: "mode",
+                value: Value::Words(&["status", "share", "exclusive"]),
+                repeated: false,
+            }],
+            options: &[READER],
+        },
         VerbTag::ReaderKeyboard => Arguments {
             positionals: &[Positional {
                 name: "mode",
@@ -381,6 +389,10 @@ fn group_summary(group: &str) -> Option<&'static str> {
 
 /// The groups whose listing line is not any one command's summary.
 const GROUP_SUMMARIES: &[(&str, &str)] = &[
+    (
+        "reader",
+        "configure reader keyboard and contact/NFC sharing",
+    ),
     ("pin", "activate, change or unblock a PIN"),
     ("document", "sign or verify a document"),
     ("cert", "print a certificate or walk its chain"),
