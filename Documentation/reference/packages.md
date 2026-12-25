@@ -217,13 +217,16 @@ release with packages and a checksum manifest.
 
 ### Cargo dependency cache
 
-The Ubuntu and FreeBSD build jobs use separate GitHub Actions caches per
-system and architecture. Manual runs populate the cache on their branch.
-Run the workflow on main before tagging to warm the cache for releases.
+The Ubuntu and FreeBSD build jobs cache dependencies as seven-day GitHub
+Actions artifacts per system and architecture. Only successful manual
+runs of the packages workflow on the same branch can supply a cache.
+The download step verifies the artifact digest.
+Select the build_only option on main before tagging to warm the release
+cache without signing or publishing. Leave republish_pages off.
 Tags can restore the main cache and never save a release build. A cold
 cache still builds all packages.
 
-The cache key includes the exact Git commit, covering the lockfile,
+The artifact name includes the exact Git commit, covering the lockfile,
 workspace, Core revision and build scripts. A tag can reuse a dry run of
 that same commit. The guest also checks its compiler versions,
 workspace path and installed packages before restoring native outputs.

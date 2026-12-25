@@ -124,17 +124,22 @@ class WorkflowPolicyTests(unittest.TestCase):
         for name, body in jobs.items():
             with self.subTest(job=name):
                 if name not in ("deb", "freebsd"):
-                    self.assertNotIn("actions/cache/", body)
+                    self.assertNotIn("path: cargo-cache", body)
                     self.assertNotIn("package-with-cache.sh", body)
                     continue
                 self.assertEqual(body.count("${{ github.sha }}"), 2)
                 self.assertIn("github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready')", body)
                 self.assertEqual(body.count("path: cargo-cache\n"), 2)
                 build = body.index("sh tools/package-with-cache.sh")
-                self.assertLess(body.index("actions/cache/restore@"), build)
-                self.assertGreater(body.index("actions/cache/save@"), build)
-        self.assertIn("ubuntu-26.04-${{ matrix.arch }}-", jobs["deb"])
-        self.assertIn("freebsd-15.1-amd64-", jobs["freebsd"])
+                self.assertLess(body.index("actions/download-artifact@"), build)
+                self.assertGreater(body.index("Save Cargo dependencies"), build)
+        self.assertIn("cargo-ubuntu-${{ matrix.arch }}-", jobs["deb"])
+        self.assertIn("cargo-freebsd-amd64-", jobs["freebsd"])
+        self.assertIn("!inputs.build_only", jobs["repository"])
+        for name in ("release", "repository"):
+            self.assertIn("pattern: '{deb-*,pkg-*}'", jobs[name])
+        self.assertIn("workflows/packages.yml/runs?event=workflow_dispatch&status=success", jobs["prepare"])
+        self.assertIn('if [ "$GITHUB_REF_TYPE" = tag ]; then branch=main; fi', jobs["prepare"])
 
     def test_track_core_and_flake_update_isolate_writes_from_builds(self) -> None:
         for name in ("track-core-main.yml", "flake-update.yml"):

@@ -11,6 +11,7 @@ name: packages
 # signing, and publishes the signed Ubuntu and FreeBSD repositories to
 # GitHub Pages.
 #
+# A build_only run stops after the unsigned package builds and Cargo cache saves.
 # A manual run (`workflow_dispatch`) builds packages and signed repositories
 # as workflow artifacts without creating a GitHub Release; it deploys to
 # GitHub Pages only when `republish_pages` is explicitly set to `true`.
@@ -22,6 +23,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      build_only:
+        description: 'Build packages and warm Cargo caches without signing or publishing'
+        required: false
+        default: false
+        type: boolean
       republish_pages:
         description: 'Deploy rebuilt repository site (from existing releases) to GitHub Pages'
         required: false
@@ -39,7 +45,11 @@ jobs:
   prepare:
     name: Version and core revision
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      caches: ${{ steps.caches.outputs.runs }}
       version: ${{ steps.resolve.outputs.version }}
       build-number: ${{ steps.resolve.outputs.build-number }}
       core-revision: ${{ steps.resolve.outputs.core-revision }}
@@ -53,6 +63,10 @@ jobs:
         run: |
           [ -z "${REFINEID_BUILD_MARK+set}" ] || { echo "::error::a release carries no REFINEID_BUILD_MARK"; exit 1; }
           day="$(script/version.sh --day)"
+          if [ "${{ inputs.build_only && inputs.republish_pages }}" = true ]; then
+            echo "::error::Choose either build_only or republish_pages"
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
             if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
@@ -78,9 +92,40 @@ jobs:
           echo "build-number=${version##*.}" >> "$GITHUB_OUTPUT"
           echo "core-revision=$core_revision" >> "$GITHUB_OUTPUT"
 
+      # Only accept dependency archives from this workflow, on the same
+      # commit and branch. Release tags read the corresponding main run.
+      - name: Find verified Cargo cache runs
+        id: caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then branch=main; fi
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/packages.yml/runs?event=workflow_dispatch&status=success&head_sha=$GITHUB_SHA&per_page=100" |
+            jq -c --arg branch "$branch" --arg sha "$GITHUB_SHA" \
+              '[.workflow_runs[] | select(.head_branch == $branch and .head_sha == $sha) | .id]')
+          caches='{}'
+          if [ "$runs" != '[]' ]; then
+            for platform in ubuntu-amd64 ubuntu-arm64 freebsd-amd64; do
+              source=$(gh api "$api/artifacts?name=cargo-$platform-$GITHUB_SHA&per_page=100" |
+                jq -r --argjson runs "$runs" \
+                  '[.artifacts[] | select(.expired == false) | .workflow_run.id | select(IN($runs[]))] | max // empty')
+              if [ -n "$source" ]; then
+                caches=$(jq -c --arg platform "$platform" --arg source "$source" \
+                  '.[$platform] = $source' <<< "$caches")
+              fi
+            done
+          fi
+          echo "runs=$caches" >> "$GITHUB_OUTPUT"
+
   deb:
     name: Ubuntu 26.04 ${{ matrix.arch }}
     needs: prepare
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: true
       matrix:
@@ -99,7 +144,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            ca-certificates git rustup zstd build-essential cmake pkg-config dpkg-dev \
+            ca-certificates git rustup build-essential cmake pkg-config dpkg-dev \
             libpcsclite-dev libgtk-4-dev libgtk-3-dev libpango1.0-dev libcairo2-dev \
             libfontconfig-dev libx11-dev libxext-dev libxinerama-dev \
             libxcursor-dev libxrender-dev libxfixes-dev libxft-dev libxi-dev \
@@ -111,12 +156,14 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal
       - name: Restore Cargo dependencies
-        id: cargo
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: fromJSON(needs.prepare.outputs.caches)[format('ubuntu-{0}', matrix.arch)]
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.prepare.outputs.caches)[format('ubuntu-{0}', matrix.arch)] }}
+          name: cargo-ubuntu-${{ matrix.arch }}-${{ github.sha }}
           path: cargo-cache
-          key: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ github.sha }}-${{ github.run_id }}
-          restore-keys: pkg-cargo-v1-ubuntu-26.04-${{ matrix.arch }}-${{ github.sha }}-
+          digest-mismatch: error
       - name: Build packages
         run: sh tools/package-with-cache.sh
       - name: Keep one architecture-independent package
@@ -134,14 +181,20 @@ jobs:
           if-no-files-found: error
       - name: Save Cargo dependencies
         if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: cargo-ubuntu-${{ matrix.arch }}-${{ github.sha }}
           path: cargo-cache
-          key: ${{ steps.cargo.outputs.cache-primary-key }}
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error
 
   freebsd:
     name: FreeBSD 15 amd64
     needs: prepare
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     env:
       REFINEID_BUILD_NUMBER: ${{ needs.prepare.outputs.build-number }}
@@ -151,12 +204,14 @@ jobs:
           persist-credentials: false
           submodules: true
       - name: Restore Cargo dependencies
-        id: cargo
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: fromJSON(needs.prepare.outputs.caches)['freebsd-amd64']
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.prepare.outputs.caches)['freebsd-amd64'] }}
+          name: cargo-freebsd-amd64-${{ github.sha }}
           path: cargo-cache
-          key: pkg-cargo-v1-freebsd-15.1-amd64-${{ github.sha }}-${{ github.run_id }}
-          restore-keys: pkg-cargo-v1-freebsd-15.1-amd64-${{ github.sha }}-
+          digest-mismatch: error
       - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
         with:
           release: '15.1'
@@ -182,10 +237,13 @@ jobs:
           if-no-files-found: error
       - name: Save Cargo dependencies
         if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: cargo-freebsd-amd64-${{ github.sha }}
           path: cargo-cache
-          key: ${{ steps.cargo.outputs.cache-primary-key }}
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error
 
   release:
     name: GitHub Release
@@ -199,6 +257,7 @@ jobs:
         with:
           path: dist
           digest-mismatch: error
+          pattern: '{deb-*,pkg-*}'
           merge-multiple: true
       - name: Verify package manifests and assemble SHA256SUMS
         run: |
@@ -225,7 +284,7 @@ jobs:
       ${{ !cancelled() && github.repository == 'refineid/unix' &&
           needs.deb.result == 'success' && needs.freebsd.result == 'success' &&
           ((github.event_name == 'push' && needs.release.result == 'success') ||
-           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
+           (github.event_name == 'workflow_dispatch' && !inputs.build_only && github.ref == 'refs/heads/main')) }}
     needs: [deb, freebsd, release]
     runs-on: ubuntu-24.04
     environment: packages
@@ -243,6 +302,7 @@ jobs:
         with:
           path: incoming
           digest-mismatch: error
+          pattern: '{deb-*,pkg-*}'
           merge-multiple: true
       - name: Verify freshly built artifacts against build manifests
         if: github.event_name == 'push' || !inputs.republish_pages
