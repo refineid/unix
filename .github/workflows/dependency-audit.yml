@@ -5,8 +5,7 @@ name: dependency-audit
 # Runs after the fact, never on a pull request: it must not slow the
 # review of a change. A pinned dependency that gains an advisory or
 # warning (unmaintained, unsound, yanked) is caught here and reported
-# to the maintainer, who is assigned to the issue and so notified by
-# GitHub.
+# to the maintainer via an @mention on the tracking issue.
 on:
   schedule:
     - cron: '0 5 * * *'
@@ -145,19 +144,19 @@ jobs:
           marker="<!-- dependency-audit:ids=${key} -->"
           body="$(printf 'The dependency advisory audit failed (`%s`). See the latest run: %s\n\n%s' "$key" "$RUN_URL" "$marker")"
           gh label create dependency-audit --description 'A dependency carries a published advisory' --color B60205 --force
-          issue_json="$(gh issue list --label dependency-audit --state open --json number,body --jq '.[0] // empty')"
+          issue_json="$(gh issue list --label dependency-audit --author 'app/github-actions' --state open --json number,body --jq '.[0] // empty')"
           if [ -z "$issue_json" ]; then
-            gh issue create --title 'Dependency audit failed' --label dependency-audit --assignee "$MAINTAINER" \
-              --body "$body"
+            gh issue create --title 'Dependency audit failed' --label dependency-audit \
+              --body "@${MAINTAINER} ${body}"
           else
             number="$(jq -r '.number' <<< "$issue_json")"
             existing_body="$(jq -r '.body // ""' <<< "$issue_json")"
             if [ -z "$ids" ] && ! grep -Fq -- '<!-- dependency-audit:ids=tool-error -->' <<< "$existing_body"; then
               echo "::warning::Audit failed without parsed advisory IDs; keeping existing open issue #${number} unchanged"
             else
-              gh issue edit "$number" --body "$body"
               if ! grep -Fq -- "$marker" <<< "$existing_body"; then
-                gh issue comment "$number" --body "Detected advisory set changed (\`${key}\`). See the run: ${RUN_URL}"
+                gh issue comment "$number" --body "@${MAINTAINER} Detected advisory set changed (\`${key}\`). See the run: ${RUN_URL}"
               fi
+              gh issue edit "$number" --body "$body"
             fi
           fi

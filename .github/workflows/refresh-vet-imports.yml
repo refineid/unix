@@ -158,10 +158,10 @@ jobs:
           set -euo pipefail
           body="The weekly \`refresh-vet-imports\` workflow failed (\`refresh=${REFRESH_RESULT}\`, \`update-main=${MERGE_RESULT}\`). See the latest run: ${RUN_URL}"
           gh label create vet-import-refresh --description 'The weekly cargo-vet import refresh failed' --color B60205 --force
-          number="$(gh issue list --label vet-import-refresh --state open --json number --jq '.[0].number // empty')"
+          number="$(gh issue list --label vet-import-refresh --author 'app/github-actions' --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
-            gh issue create --title 'cargo-vet import refresh failed' --label vet-import-refresh --assignee "$MAINTAINER" \
-              --body "$body"
+            gh issue create --title 'cargo-vet import refresh failed' --label vet-import-refresh \
+              --body "@${MAINTAINER} ${body}"
           else
             gh issue edit "$number" --body "$body"
           fi
