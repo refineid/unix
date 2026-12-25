@@ -171,6 +171,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          digest-mismatch: error
           merge-multiple: true
       - name: Verify package manifests and assemble SHA256SUMS
         run: |
@@ -193,7 +194,11 @@ jobs:
 
   repository:
     name: Signed repositories
-    if: ${{ !cancelled() && !failure() }}
+    if: >-
+      ${{ !cancelled() && github.repository == 'refineid/unix' &&
+          needs.deb.result == 'success' && needs.freebsd.result == 'success' &&
+          ((github.event_name == 'push' && needs.release.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')) }}
     needs: [deb, freebsd, release]
     runs-on: ubuntu-24.04
     environment: packages
@@ -204,15 +209,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Only a tag push adds freshly built packages; a manual run republishes
-      # from existing releases alone.
+      # A dry run signs only this build, even before the first release.
+      # An explicit republish uses only previously released packages.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || !inputs.republish_pages
         with:
           path: incoming
+          digest-mismatch: error
           merge-multiple: true
       - name: Verify freshly built artifacts against build manifests
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || !inputs.republish_pages
         run: |
           (
             cd incoming
@@ -221,25 +227,28 @@ jobs:
             rm -f SHA256SUMS.deb-* SHA256SUMS.freebsd-* SHA256SUMS.current
           )
       - name: Fetch and verify packages of every release
+        shell: bash
+        if: github.event_name == 'push' || inputs.republish_pages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p incoming
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --exclude-drafts --exclude-pre-releases \
               --json tagName --jq '.[].tagName' \
             | while read -r tag; do
                 [ -n "$tag" ] || continue
                 rel_dir="$(mktemp -d "$RUNNER_TEMP/release-XXXXXX")"
                 gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
                   --dir "$rel_dir" \
-                  --pattern '*.deb' --pattern '*.pkg' --pattern 'SHA256SUMS' || true
-                if [ -f "$rel_dir/SHA256SUMS" ]; then
-                  (cd "$rel_dir" && sha256sum -c SHA256SUMS)
-                fi
+                  --pattern '*.deb' --pattern '*.pkg' --pattern 'SHA256SUMS'
+                (cd "$rel_dir" && sha256sum --strict -c SHA256SUMS)
                 for pkg in "$rel_dir"/*.deb "$rel_dir"/*.pkg; do
                   [ -f "$pkg" ] || continue
                   base="$(basename "$pkg")"
-                  if [ ! -f "incoming/$base" ]; then
+                  grep -Fqx "$(cd "$rel_dir" && sha256sum -- "$base")" "$rel_dir/SHA256SUMS"
+                  if [ -f "incoming/$base" ]; then
+                    cmp "$pkg" "incoming/$base"
+                  else
                     cp "$pkg" "incoming/$base"
                   fi
                 done
@@ -271,8 +280,14 @@ jobs:
             trap 'rm -f "$key"' EXIT
             printf '%s\n' "$PKG_SIGNING_KEY" > "$key"
             script/package-repo.sh freebsd "$key" incoming site
-      - name: Write the front page
-        run: script/package-site.sh site
+      - name: Verify the project site and report public signing identities
+        run: |
+          script/package-site.sh site
+          grep -Fq 'https://refineid.github.io/unix/freebsd/${ABI}' site/index.html
+          grep -Fq 'URIs: https://refineid.github.io/unix/ubuntu' site/index.html
+          test -s site/freebsd/FreeBSD:15:amd64/packagesite.pkg
+          test -s site/ubuntu/dists/resolute/InRelease
+          cat site/ubuntu/refineid.asc.fingerprint site/freebsd/refineid.pub.sha256
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
