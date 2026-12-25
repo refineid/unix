@@ -119,6 +119,32 @@ class WorkflowPolicyTests(unittest.TestCase):
                             f"{name}:{job_name} must check out the core submodule",
                         )
 
+    def test_package_cache_stays_in_build_jobs(self) -> None:
+        jobs = split_jobs(self.workflows["packages.yml"])
+        for name, body in jobs.items():
+            with self.subTest(job=name):
+                if name not in ("deb", "freebsd"):
+                    self.assertNotIn("path: cargo-cache", body)
+                    self.assertNotIn("package-with-cache.sh", body)
+                    continue
+                self.assertEqual(body.count("${{ github.sha }}"), 2)
+                self.assertIn("github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready')", body)
+                self.assertEqual(body.count("path: cargo-cache\n"), 2)
+                build = body.index("sh tools/package-with-cache.sh")
+                restore = body[body.index("Restore Cargo dependencies"):build]
+                self.assertIn("digest-mismatch: error", restore)
+                self.assertIn("if: steps.restore.outcome == 'failure'", restore)
+                self.assertIn("run: rm -rf cargo-cache", restore)
+                self.assertLess(body.index("actions/download-artifact@"), build)
+                self.assertGreater(body.index("Save Cargo dependencies"), build)
+        self.assertIn("cargo-ubuntu-${{ matrix.arch }}-", jobs["deb"])
+        self.assertIn("cargo-freebsd-amd64-", jobs["freebsd"])
+        self.assertIn("!inputs.build_only", jobs["repository"])
+        for name in ("release", "repository"):
+            self.assertIn("pattern: '{deb-*,pkg-*}'", jobs[name])
+        self.assertIn("workflows/packages.yml/runs?event=workflow_dispatch&status=success", jobs["prepare"])
+        self.assertIn('if [ "$GITHUB_REF_TYPE" = tag ]; then branch=main; fi', jobs["prepare"])
+
     def test_track_core_and_flake_update_isolate_writes_from_builds(self) -> None:
         for name in ("track-core-main.yml", "flake-update.yml"):
             text = self.workflows[name]

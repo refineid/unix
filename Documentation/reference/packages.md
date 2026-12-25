@@ -215,6 +215,27 @@ With `republish_pages=true`, the workflow rebuilds the published site
 from existing releases only. This requires at least one published
 release with packages and a checksum manifest.
 
+### Cargo dependency cache
+
+The Ubuntu and FreeBSD build jobs cache dependencies as seven-day GitHub
+Actions artifacts per system and architecture. Only successful manual
+runs of the packages workflow on the same branch can supply a cache.
+The download step verifies the artifact digest. A failed lookup or
+download falls back to a clean build and discards any partial files.
+Select the `build_only` option on `main` before tagging to warm the release
+cache without signing or publishing. Leave `republish_pages` off.
+Tags can restore the main cache and never save a release build. A cold
+cache still builds all packages.
+
+The artifact name includes the exact Git commit, covering the lockfile,
+workspace, Core revision and build scripts. A tag can reuse a dry run of
+that same commit. The guest also checks its compiler versions,
+workspace path and installed packages before restoring native outputs.
+The cache contains registry indexes, downloaded crates and third-party
+release dependencies. Each build compiles the Unix and Core path crates
+from the checkout. Packaging, checksum verification and signing run
+independently of cache hits.
+
 Each build uses the exact `core/` Git submodule commit pinned in the
 checked-out tree, and the release notes record it.
 
