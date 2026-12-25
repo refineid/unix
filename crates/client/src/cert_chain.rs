@@ -258,7 +258,8 @@ enum AiaFetchOutcome {
 /// caller to attribute the next-hop verdict.
 fn try_aia_fetch(cert: &Certificate<'_>, issuer_pool: &mut Vec<PoolCert>) -> AiaFetchOutcome {
     let aia_urls = cert
-        .extensions
+        .extensions_der()
+        .as_deref()
         .map(extract_ca_issuers_urls)
         .unwrap_or_default();
     let Some(url) = aia_urls.first() else {

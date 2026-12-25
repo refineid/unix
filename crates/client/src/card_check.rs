@@ -1167,9 +1167,9 @@ fn build_cert_report(
     let sha256 = Sha256::of(der.as_bytes());
     let signature_alg = SignatureAlgorithm::from_oid(cert.signature_alg_oid);
 
-    let key_alg = parse_subject_public_key_info(cert.spki.as_der());
+    let key_alg = parse_subject_public_key_info(&cert.spki.to_der());
     let (crl_urls, ocsp_urls, ca_issuers_urls, san_emails, key_usage, eku) =
-        cert.extensions.map_or_else(
+        cert.extensions_der().as_deref().map_or_else(
             || {
                 (
                     Vec::new(),
@@ -1274,14 +1274,14 @@ fn run_chain_check(
     intermediate_cert: &AiaIssuerCertStatus,
     ctx: &VerifyContext<'_>,
 ) -> SignatureCheck {
-    if ctx.is_anchor(leaf.raw_der) {
+    if ctx.is_anchor(&leaf.to_der()) {
         return SignatureCheck::Ok;
     }
     let fetched = match intermediate_cert {
         AiaIssuerCertStatus::Parsed(cert) => Some(&cert.cert),
         AiaIssuerCertStatus::Unavailable | AiaIssuerCertStatus::ParseFailed(_) => None,
     };
-    let issued_the_leaf = |cert: &&OwnedCert| cert.view().subject.as_der() == leaf.issuer.as_der();
+    let issued_the_leaf = |cert: &&OwnedCert| cert.view().subject.to_der() == leaf.issuer.to_der();
     let on_card = ctx
         .issuing_ca
         .filter(issued_the_leaf)
@@ -1301,12 +1301,12 @@ fn run_chain_check(
     if let Err(e) = leaf.verify_signed_by(intermediate) {
         return SignatureCheck::Failed(format!("leaf -> intermediate: {e}"));
     }
-    if ctx.is_anchor(intermediate.raw_der) {
+    if ctx.is_anchor(&intermediate.to_der()) {
         return SignatureCheck::Ok;
     }
     if let Some(root) = ctx.root
         && intermediate.verify_signed_by(root.view()).is_ok()
-        && ctx.is_anchor(root.view().raw_der)
+        && ctx.is_anchor(&root.view().to_der())
     {
         return SignatureCheck::Ok;
     }
@@ -1963,7 +1963,7 @@ impl CardCheckHelpers {
             writeln!(f, "DG15 (AA pubkey):    {} bytes", dg15.len())?;
             if let Ok(dg15_typed) = Dg15Bytes::try_from(dg15.as_slice())
                 && let Ok(spki) = parse_dg15_spki(dg15_typed)
-                && let Some(alg) = parse_subject_public_key_info(spki.as_der())
+                && let Some(alg) = parse_subject_public_key_info(&spki.to_der())
             {
                 writeln!(f, "                     {}", alg.label())?;
             }
@@ -3045,7 +3045,7 @@ mod tests {
         // gate and CA/cRLSign authorization, reaching signature
         // verification where the padding signature fails.
         let issuer_owned = parse(DVV_ISSUING_CA_DER)?;
-        let issuer_subject = FixtureDer(issuer_owned.view().subject.as_der().to_vec());
+        let issuer_subject = FixtureDer(issuer_owned.view().subject.to_der().into_owned());
         let crl_der = build_crl(&issuer_subject);
         let owned =
             OwnedCrl::from_der(crl_der.as_slice()).map_err(|e| format!("crl parse: {e}"))?;

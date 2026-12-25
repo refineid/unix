@@ -246,8 +246,8 @@ fn generate() -> Result<ScsIdentity, IdentityError> {
     let chain = refineid_scs::localhost::issue_chain(point.as_bytes(), not_before)
         .map_err(|_| IdentityError::StoreUnusable("build certificate".to_owned()))?;
     Ok(ScsIdentity {
-        cert_der: chain.leaf().as_der().to_vec(),
-        root_cert_der: Some(chain.root().as_der().to_vec()),
+        cert_der: chain.leaf().to_der(),
+        root_cert_der: Some(chain.root().to_der()),
         key,
     })
 }

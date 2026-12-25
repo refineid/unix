@@ -145,12 +145,12 @@ pub(crate) fn show_cert(path: &Path) -> Result<CertShowReport, CertShowError> {
     let subject_cn = cert.subject.common_name();
     let issuer_cn = cert.issuer.common_name();
     let serial = cert.serial();
-    let public_key_summary = parse_subject_public_key_info(cert.spki.as_der()).map_or_else(
+    let public_key_summary = parse_subject_public_key_info(&cert.spki.to_der()).map_or_else(
         || "unknown public-key encoding".to_owned(),
         PublicKeyAlgorithm::label,
     );
     let (key_usage, extended_key_usage, san_emails, crl_urls, ocsp_urls, ca_issuers_urls) =
-        cert.extensions.map_or_else(
+        cert.extensions_der().as_deref().map_or_else(
             || {
                 (
                     Vec::new(),
@@ -172,7 +172,7 @@ pub(crate) fn show_cert(path: &Path) -> Result<CertShowReport, CertShowError> {
                 )
             },
         );
-    let sha256_fingerprint = Sha256::of(cert.raw_der);
+    let sha256_fingerprint = Sha256::of(&der);
     let signature_alg_oid = cert.signature_alg_oid.as_bytes().to_vec();
 
     Ok(CertShowReport {

@@ -740,6 +740,13 @@ where
             "PIN retry counter is too low; reset the PIN in RefineID first.",
         ));
     }
+    refineid_auth::activation::require_activated(
+        &mut transport,
+        scheme,
+        None,
+        Some((pin_slot, status)),
+    )
+    .map_err(map_auth_error)?;
     if is_signing && scheme == PinReferenceScheme::Estonian {
         match read_pin_change_record_with_scheme(&mut transport, scheme, PinSlot::Pin2) {
             Ok(PinChangeRecord::Unchanged) => {
@@ -1100,6 +1107,12 @@ fn select_key_context<T: CardTransport>(
 
 fn map_auth_error<E: fmt::Display>(err: AuthError<E>) -> WebEidError {
     match err {
+        AuthError::ActivationRequired(_) => {
+            WebEidError::fatal("Activate the card in RefineID first.")
+        }
+        AuthError::ActivationUnconfirmed | AuthError::ActivationChannelRefused => {
+            WebEidError::fatal("Card activation could not be confirmed.")
+        }
         AuthError::RetryFloor(_) => {
             WebEidError::fatal("PIN retry counter is too low; reset the PIN in RefineID first.")
         }
@@ -1233,7 +1246,7 @@ fn sign_and_verify_digest<T: CardTransport>(
             }
         }
         WebEidKeyProfile::RsaPkcs1 => {
-            let public = extract_rsa_public_key(cert.spki.as_der())
+            let public = extract_rsa_public_key(&cert.spki.to_der())
                 .ok_or_else(|| WebEidError::fatal("RSA public key unavailable"))?;
             if scheme == PinReferenceScheme::Organizational
                 && hash_function != WebEidHashFunction::Sha256
@@ -1401,6 +1414,32 @@ mod tests {
     const VALID_NONCE: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqr";
     const BELOW_MIN_FRAME_LEN: u32 = 2;
     const ABOVE_MAX_FRAME_LEN: u32 = 9000;
+
+    #[test]
+    fn unactivated_card_withholds_web_eid_certificates() -> TestResult {
+        use crate::test_card::{SyntheticBackend, SyntheticCard, TRIES_SERVED};
+        let mut card = SyntheticCard::with_tries(TRIES_SERVED)?;
+        card.pin2_changed = Some(false);
+        let backend = SyntheticBackend::one_reader(true, card.clone());
+        for command in [
+            WebEidCommand::Authenticate {
+                origin: WebEidOrigin::parse(VALID_ORIGIN)?,
+                challenge_nonce: VALID_NONCE.to_owned(),
+                lang: None,
+            },
+            WebEidCommand::GetSigningCertificate {
+                origin: WebEidOrigin::parse(VALID_ORIGIN)?,
+                lang: None,
+            },
+        ] {
+            check(
+                &inspect_for_command(&backend, &command).err(),
+                &Some(WebEidError::fatal("Activate the card in RefineID first.")),
+                "factory card",
+            )?;
+        }
+        check(&card.credential_or_sign_apdu_count(), &0, "no credentials")
+    }
 
     #[test]
     fn origin_validation_accepts_canonical_https_and_rejects_invalid() -> TestResult {

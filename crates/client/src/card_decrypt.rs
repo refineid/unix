@@ -169,6 +169,9 @@ impl From<ReaderPickError> for DecryptAuthError {
 
 fn auth_to_decrypt<E: fmt::Display>(e: AuthError<E>) -> DecryptAuthError {
     match e {
+        AuthError::ActivationRequired(_)
+        | AuthError::ActivationUnconfirmed
+        | AuthError::ActivationChannelRefused => DecryptAuthError::Transport(e.to_string()),
         AuthError::Transport(t) => DecryptAuthError::Transport(format!("{t}")),
         AuthError::Outcome(o) => DecryptAuthError::Transport(format!("{o}")),
         AuthError::RetryFloor(refusal) => DecryptAuthError::RetryFloor(refusal),
@@ -220,6 +223,13 @@ fn pin1_gate<T: CardTransport>(transport: &mut T) -> Result<PinReferenceScheme, 
         .map_err(auth_to_decrypt)?;
     check_retry_floor_with_scheme(FlooredCredential::Pin1, status, numbering)
         .map_err(DecryptAuthError::RetryFloor)?;
+    refineid_auth::activation::require_activated(
+        transport,
+        numbering,
+        None,
+        Some((PinSlot::Pin1, status)),
+    )
+    .map_err(auth_to_decrypt)?;
     Ok(numbering)
 }
 

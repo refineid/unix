@@ -263,6 +263,12 @@ impl<B> ScsBackend<B> {
             }
         };
 
+        // A serial match alone cannot authorize publication on this insertion.
+        let scheme = transport
+            .resolve_pin_reference_scheme()
+            .map_err(map_auth_failure)?;
+        refineid_auth::activation::require_activated(&mut transport, scheme, None, None)
+            .map_err(map_auth_failure)?;
         if let Ok(mut held) = self.cached_card.lock() {
             if let Some(cached) = held.as_mut()
                 && live_serial.is_some()
@@ -275,14 +281,14 @@ impl<B> ScsBackend<B> {
                 if let Some(leaf) = cached_leaf {
                     return Ok(leaf);
                 }
-                let leaf = read_card_leaf(&mut transport, purpose)?;
+                let leaf = read_card_leaf(&mut transport, purpose, scheme)?;
                 match purpose {
                     SignPurpose::Authentication => cached.auth_leaf = Some(leaf.clone()),
                     SignPurpose::Qualified => cached.qualified_leaf = Some(leaf.clone()),
                 }
                 return Ok(leaf);
             }
-            let leaf = read_card_leaf(&mut transport, purpose)?;
+            let leaf = read_card_leaf(&mut transport, purpose, scheme)?;
             if live_serial.is_some() {
                 let mut new_cached = CachedCard {
                     serial: live_serial,
@@ -299,7 +305,7 @@ impl<B> ScsBackend<B> {
             }
             Ok(leaf)
         } else {
-            read_card_leaf(&mut transport, purpose)
+            read_card_leaf(&mut transport, purpose, scheme)
         }
     }
 
@@ -413,10 +419,8 @@ fn resolve_purpose_credential<T: CardTransport>(
 fn read_card_leaf<T: CardTransport>(
     transport: &mut T,
     purpose: SignPurpose,
+    scheme: PinReferenceScheme,
 ) -> Result<Vec<u8>, BackendFailure> {
-    let scheme = transport.resolve_pin_reference_scheme().map_err(|_| {
-        BackendFailure::SigningUnavailable("card certificate unavailable".to_owned())
-    })?;
     resolve_purpose_credential(transport, purpose, scheme).map(|resolved| resolved.leaf)
 }
 
@@ -518,6 +522,13 @@ where
                 "credential retry state refuses the sign".to_owned(),
             ));
         }
+        refineid_auth::activation::require_activated(
+            &mut transport,
+            scheme,
+            None,
+            Some((slot, status)),
+        )
+        .map_err(map_auth_failure)?;
         let pin_blocked = matches!(status, PinStatus::Locked)
             || matches!(status, PinStatus::Remaining(retries) if retries.is_exhausted());
         if request.purpose == SignPurpose::Qualified
@@ -661,6 +672,12 @@ where
 
 fn map_auth_failure<E: core::fmt::Display>(err: AuthError<E>) -> BackendFailure {
     match err {
+        AuthError::ActivationRequired(_) => {
+            BackendFailure::CredentialRefused("Activate the card in RefineID first.".to_owned())
+        }
+        AuthError::ActivationUnconfirmed | AuthError::ActivationChannelRefused => {
+            BackendFailure::SigningUnavailable("Card activation could not be confirmed.".to_owned())
+        }
         AuthError::RetryFloor(_) => {
             BackendFailure::CredentialRefused("credential retry state refuses the sign".to_owned())
         }
@@ -800,7 +817,7 @@ fn sign_rsa<T: CardTransport>(
             .map_err(sign_failure)?
             .into_bytes(),
     };
-    let public = extract_rsa_public_key(cert.spki.as_der()).ok_or_else(|| {
+    let public = extract_rsa_public_key(&cert.spki.to_der()).ok_or_else(|| {
         BackendFailure::SigningUnavailable("card certificate unavailable".to_owned())
     })?;
     let verified = match &planned.value {
@@ -1151,6 +1168,34 @@ mod tests {
             &SigningBackend::key_algorithm(&backend, SignPurpose::Authentication),
             &KeyAlgorithm::Rsa,
             "algorithm",
+        )
+    }
+
+    #[test]
+    fn unactivated_card_cannot_reuse_a_cached_leaf_or_prompt() -> TestResult {
+        let (prompt, calls) = answering_prompt();
+        let card = SyntheticCard::with_tries(TRIES_SERVED)?;
+        let reader = SwappableBackend::new(card.clone());
+        let backend = ScsBackend::with_prompt(reader.clone(), prompt);
+        let purpose = SignPurpose::Authentication;
+        check(
+            &backend.certificate_chain(purpose),
+            &vec![CERTIFICATE.to_vec()],
+            "initial leaf",
+        )?;
+        let mut factory = card;
+        factory.pin2_changed = Some(false);
+        reader.swap_card(factory.clone());
+        check_true(
+            backend.certificate_chain(purpose).is_empty(),
+            "cached leaf withheld",
+        )?;
+        check_true(backend.sign(request()).is_err(), "activation required")?;
+        check(&prompts(&calls), &0, "no prompt")?;
+        check(
+            &factory.credential_or_sign_apdu_count(),
+            &0,
+            "no credentials",
         )
     }
 

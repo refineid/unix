@@ -473,7 +473,7 @@ impl CardPubkeyHelpers {
         /// PEM body wraps every 64 characters per RFC 7468 §2
         /// "generators MAY wrap at a max of 64".
         const PEM_LINE_WIDTH: usize = 64;
-        let b64 = Self::base64_encode(spki.as_der());
+        let b64 = Self::base64_encode(&spki.to_der());
         // base64_encode emits one byte per char from a fixed ASCII
         // alphabet (RFC 4648 + '=' padding); every byte index is
         // a char boundary, so `&str`-slice operations are safe.
@@ -517,8 +517,8 @@ impl CardPubkeyHelpers {
         spki: &SpkiDer<'_>,
         comment: &SshComment,
     ) -> Result<String, PubkeyError> {
-        let spki_der = spki.as_der();
-        if let Some(rsa) = extract_rsa_public_key(spki_der) {
+        let spki_der = spki.to_der();
+        if let Some(rsa) = extract_rsa_public_key(&spki_der) {
             return Ok(Self::encode_ssh_rsa(&rsa, comment));
         }
         match spki.algorithm() {
