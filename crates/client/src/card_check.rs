@@ -1869,7 +1869,8 @@ impl CardCheckHelpers {
         writeln!(
             f,
             "doc type / country:  {} / {}",
-            m.document_type, m.issuing_country
+            m.document_type(),
+            m.issuing_country
         )?;
         writeln!(f, "document number:     {}", m.document_number)?;
         writeln!(
