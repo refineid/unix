@@ -22,19 +22,15 @@ use crate::model::{CanRequest, CardSource, ReaderPresence, UiState};
 /// The credential numbering of the selected card, falling back to the
 /// `organization_card` flag when no card record is attached to `state`.
 fn active_scheme(state: &UiState) -> PinReferenceScheme {
+    let fallback = if state.organization_card {
+        PinReferenceScheme::Organizational
+    } else {
+        PinReferenceScheme::Citizen
+    };
     state
         .selected_card
         .and_then(|index| state.cards.get(index))
-        .map_or_else(
-            || {
-                if state.organization_card {
-                    PinReferenceScheme::Organizational
-                } else {
-                    PinReferenceScheme::Citizen
-                }
-            },
-            |card| card.report.pin_reference_scheme,
-        )
+        .map_or(fallback, |card| card.report.pin_reference_scheme)
 }
 
 /// The PIN and PUK lengths of the card in use where PINs are set: what

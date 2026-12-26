@@ -358,7 +358,7 @@ pub(crate) struct SyntheticCard {
     pub(crate) selected_file: SelectedFile,
     /// Whether to reject PIN verification attempts.
     pub(crate) reject_pin: bool,
-    /// Optional `DF 2F` PIN-2 changed flag returned by `GET DATA` on Estonian cards.
+    /// Optional `DF 2F` PIN-2 changed flag returned by `GET DATA` on test cards.
     pub(crate) pin2_changed: Option<bool>,
     /// Reject `SELECT MF` to verify PACE-safe command sequences.
     pub(crate) forbid_mf_select: bool,
@@ -485,6 +485,26 @@ impl SyntheticCard {
             } else {
                 respond(Vec::new(), StatusWord::Success)
             };
+        }
+        if ins == Some(GET_DATA_INS)
+            && self.scheme == PinReferenceScheme::Citizen
+            && let Some(changed) = self.pin2_changed
+            && let [.., reference, _] = apdu
+        {
+            let flag = if *reference == self.scheme.reference(PinSlot::Pin2) && !changed {
+                PIN_UNCHANGED_FLAG
+            } else {
+                PIN_CHANGED_FLAG
+            };
+            return respond(
+                vec![
+                    PIN_CHANGED_TAG_HI,
+                    PIN_CHANGED_TAG_LO,
+                    PIN_CHANGED_LEN,
+                    flag,
+                ],
+                StatusWord::Success,
+            );
         }
         if ins == Some(GET_DATA_INS) && self.scheme == PinReferenceScheme::Estonian {
             if apdu != ESTONIAN_PIN2_GET_DATA_APDU {

@@ -109,6 +109,20 @@ Citations are BibTeX keys in [`references.md`](../reference/references.md).
   time; a test fails while the file is stale, and another holds each
   command's completable options to the options its help text names.
 
+## Reader sharing
+
+`refineid reader mode` and `refineid reader mode status` only read the
+ACR1581 setting. Use `refineid reader mode share` for simultaneous contact
+and NFC use or `refineid reader mode exclusive` to suspend NFC while a
+contact card is inserted. Power-cycle the reader if NFC remains idle.
+
+A change can persist and interrupt another card session. The command
+requires exactly one matching ACR1581 contact (ICC) interface. Use
+`--reader SUBSTR` to narrow the selection. Only an explicit mode change
+can write, and the command checks both the acknowledgement and a fresh
+read before reporting success. The PC/SC driver must allow CCID escape
+commands. The separate `reader keyboard` command uses the PICC interface.
+
 ## Why
 
 **Families share a head word; pairs are named as pairs.** Carroll's

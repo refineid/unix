@@ -667,6 +667,29 @@ Keyboard and card reader.
 .It Cm off
 Card reader only.
 .El
+.It Xo
+.Cm reader mode
+.Op Cm status | share | exclusive
+.Op Fl -reader Ar substr
+.Xc
+Show or set contact and NFC sharing on one ACS ACR1581 reader.
+The PC/SC driver must allow CCID escape commands.
+Use
+.Fl -reader
+to select a unique contact (ICC) interface by name substring.
+.Bl -tag -width Ds
+.It Cm status
+Show the current setting (default).
+.It Cm share
+Allow simultaneous contact and NFC use.
+.It Cm exclusive
+Disable NFC while a contact card is inserted.
+.El
+Changes affect the reader and can persist across power cycles.
+The command reads the setting back and is silent on success unless
+.Fl v
+is given.
+If polling does not resume, unplug and reconnect the reader.
 .El
 .Sh ENVIRONMENT
 .Bl -tag -width Ds
