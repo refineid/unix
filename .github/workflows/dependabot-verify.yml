@@ -55,7 +55,7 @@ jobs:
           libgl1-mesa-dev libglu1-mesa-dev
 
       - name: Install cargo-audit
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-audit@0.22.2
 
@@ -98,25 +98,324 @@ jobs:
           fi
 
       - name: Install cargo-vet
-        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-vet@0.10.3
 
       - name: Run cargo-vet
         id: vet
         shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/vet-imports-artifact
         run: |
-          if cargo vet --locked; then
-            echo "passed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "passed=false" >> "$GITHUB_OUTPUT"
-            echo "Unvetted dependencies found; waiting for upstream cargo-vet audits."
-          fi
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import re
+          import shutil
+          import subprocess
+          import sys
+          import time
+          import tomllib
+          import urllib.parse
+          import urllib.request
 
-      - name: Verify Dependabot pull request on ${{ github.sha }}
+          expected_sha = os.environ["EXPECTED_SHA"]
+          artifact_dir = pathlib.Path(os.environ["ARTIFACT_DIR"])
+          allowed_imports = {"supply-chain/imports.lock"}
+
+          def inspect_workspace() -> list[str]:
+              st = subprocess.run(["git", "status", "--porcelain", "-z"], capture_output=True, check=True)
+              entries = [e for e in st.stdout.split(b"\x00") if e]
+              changed_imports: list[str] = []
+              for raw in entries:
+                  text = raw.decode("utf-8", errors="strict")
+                  if len(text) < 4 or text[:2] != " M":
+                      print(f"::error::Unexpected git status entry after cargo vet: {text!r}", file=sys.stderr)
+                      sys.exit(1)
+                  rel = text[3:]
+                  if rel not in allowed_imports:
+                      print(f"::error::Unexpected file modified by cargo vet: {rel}", file=sys.stderr)
+                      sys.exit(1)
+                  changed_imports.append(rel)
+              return sorted(set(changed_imports))
+
+          def validate_failures(raw_failures: object) -> list[dict] | None:
+              if not isinstance(raw_failures, list) or not raw_failures:
+                  return None
+              validated: list[dict] = []
+              for item in raw_failures:
+                  if (
+                      not isinstance(item, dict)
+                      or not isinstance(item.get("name"), str)
+                      or not item["name"]
+                      or not isinstance(item.get("version"), str)
+                      or not item["version"]
+                  ):
+                      return None
+                  validated.append(item)
+              return validated
+
+          def run_vet(locked: bool) -> tuple[str, list[dict]]:
+              cmd = [
+                  "cargo", "vet", "check",
+                  "--no-registry-suggestions",
+                  "--no-minimize-exemptions",
+                  "--output-format=json",
+              ]
+              if locked:
+                  cmd.insert(3, "--locked")
+              attempts = 1 if locked else 2
+              last_err = ""
+              for attempt in range(attempts):
+                  res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+                  try:
+                      payload = json.loads(res.stdout)
+                  except json.JSONDecodeError:
+                      last_err = f"non-JSON output (rc={res.returncode}): {(res.stderr or res.stdout).strip()[:400]}"
+                  else:
+                      if not isinstance(payload, dict):
+                          last_err = f"unexpected JSON payload type: {type(payload).__name__}"
+                      elif payload.get("error") is not None:
+                          last_err = f"cargo vet error (rc={res.returncode}): {payload['error']}"
+                      else:
+                          conclusion = payload.get("conclusion")
+                          if conclusion == "success":
+                              if res.returncode != 0:
+                                  last_err = f"success JSON with rc={res.returncode}"
+                              else:
+                                  return "success", []
+                          elif conclusion == "fail (vetting)":
+                              failures = validate_failures(payload.get("failures"))
+                              if res.returncode in (1, 255) and failures is not None:
+                                  return "unvetted", failures
+                              last_err = f"malformed fail (vetting) payload (rc={res.returncode})"
+                          else:
+                              last_err = f"unexpected conclusion {conclusion!r} (rc={res.returncode})"
+                  if attempt + 1 < attempts:
+                      print(f"::warning::transient cargo-vet failure ({last_err}); restoring and retrying in 5s", flush=True)
+                      subprocess.run(["git", "checkout", "--", "supply-chain/imports.lock"], check=True)
+                      time.sleep(5)
+              print(f"::error::cargo-vet failed closed: {last_err}", file=sys.stderr)
+              sys.exit(1)
+
+          def parse_semver_tuple(raw: str) -> tuple[int, int, int] | None:
+              clean = raw.split("@", 1)[0].split("+", 1)[0].split("-", 1)[0].strip()
+              parts = clean.split(".")
+              if len(parts) != 3 or not all(p.isdigit() for p in parts):
+                  return None
+              return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+          def breaking_train(ver: tuple[int, int, int]) -> tuple[str, int]:
+              if ver[0] > 0:
+                  return ("major", ver[0])
+              if ver[1] > 0:
+                  return ("zero_minor", ver[1])
+              return ("zero_patch", ver[2])
+
+          class _NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          def classify_upstream_coverage(store_failures: list[tuple[pathlib.Path, list[dict]]]) -> tuple[bool, str]:
+              opener = urllib.request.build_opener(_NoRedirect())
+              reg_cache: dict[str, dict[str, list[dict]]] = {}
+              flagged: list[str] = []
+              for config_path, flist in store_failures:
+                  seen_pairs: set[tuple[str, str]] = set()
+                  try:
+                      cfg = tomllib.loads(config_path.read_text(encoding="utf-8"))
+                  except Exception as exc:
+                      print(f"::warning::Could not parse {config_path} for vet triage ({exc}); defaulting to waiting-for-vet", flush=True)
+                      return False, ""
+                  urls: list[str] = []
+                  for spec in (cfg.get("imports") or {}).values():
+                      if not isinstance(spec, dict):
+                          continue
+                      raw_u = spec.get("url")
+                      if isinstance(raw_u, str):
+                          urls.append(raw_u)
+                      elif isinstance(raw_u, list):
+                          urls.extend(u for u in raw_u if isinstance(u, str))
+                  if not urls:
+                      return False, ""
+                  for u in urls:
+                      if u in reg_cache:
+                          continue
+                      parsed = urllib.parse.urlparse(u)
+                      if parsed.scheme != "https" or parsed.hostname != "raw.githubusercontent.com":
+                          print(f"::warning::Skipping non-allowlisted registry URL {u}; defaulting to waiting-for-vet", flush=True)
+                          return False, ""
+                      try:
+                          req = urllib.request.Request(u, headers={"User-Agent": "refineid-verify-vet/1.0"})
+                          with opener.open(req, timeout=15) as resp:
+                              if getattr(resp, "status", 200) != 200:
+                                  raise ValueError(f"unexpected HTTP status {getattr(resp, 'status', None)}")
+                              chunks: list[bytes] = []
+                              total = 0
+                              while True:
+                                  chunk = resp.read(65536)
+                                  if not chunk:
+                                      break
+                                  total += len(chunk)
+                                  if total > 8_388_608:
+                                      raise ValueError("registry audits.toml exceeds 8 MiB limit")
+                                  chunks.append(chunk)
+                              raw_bytes = b"".join(chunks)
+                              cl_hdr = resp.headers.get("Content-Length") if resp.headers else None
+                              if cl_hdr is not None and cl_hdr.strip().isdigit() and int(cl_hdr.strip()) != len(raw_bytes):
+                                  raise ValueError(f"truncated response: got {len(raw_bytes)}, expected {cl_hdr}")
+                          audits = tomllib.loads(raw_bytes.decode("utf-8")).get("audits")
+                          if not isinstance(audits, dict) or not audits:
+                              raise ValueError("empty or unexpected audits root")
+                          reg_cache[u] = audits
+                      except Exception as exc:
+                          print(f"::warning::Upstream registry lookup failed for {u} ({exc}); defaulting to waiting-for-vet", flush=True)
+                          return False, ""
+                  for f in flist:
+                      name = str(f["name"])
+                      ver_str = str(f["version"])
+                      if (name, ver_str) in seen_pairs:
+                          continue
+                      seen_pairs.add((name, ver_str))
+                      target_sv = parse_semver_tuple(ver_str)
+                      audited_versions: list[tuple[tuple[int, int, int], str]] = []
+                      any_entries = False
+                      for u in urls:
+                          entries = reg_cache[u].get(name) or []
+                          if entries:
+                              any_entries = True
+                          for e in entries:
+                              if not isinstance(e, dict):
+                                  continue
+                              cand: list[str] = []
+                              if isinstance(e.get("version"), str):
+                                  cand.append(e["version"])
+                              if isinstance(e.get("delta"), str) and "->" in e["delta"]:
+                                  lhs, rhs = e["delta"].split("->", 1)
+                                  cand.append(lhs.strip())
+                                  cand.append(rhs.strip())
+                              for cstr in cand:
+                                  sv = parse_semver_tuple(cstr)
+                                  if sv is not None:
+                                      audited_versions.append((sv, cstr.split("@", 1)[0]))
+                      if not any_entries:
+                          flagged.append(f"{name}@{ver_str}:never")
+                      elif target_sv is not None:
+                          target_tr = breaking_train(target_sv)
+                          if not any(breaking_train(sv) == target_tr for sv, _ in audited_versions):
+                              best = max(audited_versions, key=lambda x: x[0])[1] if audited_versions else "unknown"
+                              flagged.append(f"{name}@{ver_str}:stale:{best}")
+              if not flagged:
+                  return False, ""
+              flagged = sorted(set(flagged))
+              clean_items = [re.sub(r"[^A-Za-z0-9._:@,+\-/ ]", "_", item) for item in flagged]
+              summary_parts: list[str] = []
+              for idx, item in enumerate(clean_items):
+                  rem = len(clean_items) - idx - 1
+                  suffix = f", +{rem} more" if rem > 0 else ""
+                  candidate = ", ".join(summary_parts + [item])
+                  if len(candidate) + len(suffix) <= 160:
+                      summary_parts.append(item)
+                  else:
+                      if not summary_parts:
+                          summary_parts.append(item[:145])
+                      rem_left = len(clean_items) - len(summary_parts)
+                      summary_parts.append(f"+{rem_left} more")
+                      break
+              return True, ", ".join(summary_parts)
+
+          status, failures = run_vet(locked=False)
+          changed_imports = inspect_workspace()
+          gh_out = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          if status != "success":
+              names = ", ".join(f"{f['name']}@{f['version']}" for f in failures[:20])
+              needs_local, triage_summary = classify_upstream_coverage(
+                  [(pathlib.Path("supply-chain/config.toml"), failures)]
+              )
+              if needs_local:
+                  print(f"Unvetted dependencies with no/stale upstream audits ({triage_summary}); flagging needs-local-vet.")
+              else:
+                  print(f"Unvetted dependencies found ({names}); waiting for upstream cargo-vet audits.")
+              with gh_out.open("a", encoding="utf-8") as fh:
+                  fh.write(
+                      f"passed=false\nmanifest_sha=\nmanifest_suffix=\n"
+                      f"needs_local_vet={'true' if needs_local else 'false'}\n"
+                      f"triage_summary={triage_summary}\n"
+                  )
+              sys.exit(0)
+
+          pre_locked_files: dict[str, tuple[bytes, str]] = {}
+          for rel in changed_imports:
+              src = pathlib.Path(rel)
+              if src.is_symlink() or not src.is_file():
+                  print(f"::error::Invalid imports.lock file: {rel}", file=sys.stderr)
+                  sys.exit(1)
+              data = src.read_bytes()
+              pre_locked_files[rel] = (data, hashlib.sha256(data).hexdigest())
+
+          locked_status, _ = run_vet(locked=True)
+          if locked_status != "success":
+              print("::error::post-refresh cargo vet --locked failed", file=sys.stderr)
+              sys.exit(1)
+          if inspect_workspace() != changed_imports:
+              print("::error::Workspace file set changed during post-refresh locked verification", file=sys.stderr)
+              sys.exit(1)
+          for rel, (_, pre_digest) in pre_locked_files.items():
+              post_data = pathlib.Path(rel).read_bytes()
+              if hashlib.sha256(post_data).hexdigest() != pre_digest:
+                  print(f"::error::File content changed during post-refresh locked verification: {rel}", file=sys.stderr)
+                  sys.exit(1)
+
+          if artifact_dir.exists():
+              shutil.rmtree(artifact_dir)
+          artifact_dir.mkdir(parents=True)
+          manifest_files: dict[str, str] = {}
+          for rel in changed_imports:
+              data, digest = pre_locked_files[rel]
+              manifest_files[rel] = digest
+              dest = artifact_dir / rel
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              dest.write_bytes(data)
+          manifest = {
+              "schema_version": 1,
+              "checked_merge_sha": expected_sha,
+              "files": manifest_files,
+          }
+          manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+          (artifact_dir / "manifest.json").write_bytes(manifest_bytes)
+          manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+          with gh_out.open("a", encoding="utf-8") as fh:
+              fh.write(
+                  f"passed=true\nmanifest_sha={manifest_sha}\nmanifest_suffix= manifest {manifest_sha}\n"
+                  "needs_local_vet=false\ntriage_summary=\n"
+              )
+          PY
+
+      - name: Upload refreshed imports.lock artifact
+        if: steps.vet.outputs.passed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vet-imports-${{ github.sha }}-a${{ github.run_attempt }}-${{ steps.vet.outputs.manifest_sha }}
+          path: ${{ runner.temp }}/vet-imports-artifact
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Verify Dependabot pull request on ${{ github.sha }}${{ steps.vet.outputs.manifest_suffix }}
         if: steps.vet.outputs.passed == 'true'
         shell: bash
-        run: echo "cargo vet --locked passed on ${{ github.sha }}"
+        env:
+          VERIFIED_SHA: ${{ github.sha }}
+        run: echo "cargo vet passed on ${VERIFIED_SHA}"
+
+      - name: "Cargo-vet upstream coverage: needs-local-vet (${{ steps.vet.outputs.triage_summary }})"
+        if: steps.vet.outputs.passed == 'false' && steps.vet.outputs.needs_local_vet == 'true'
+        shell: bash
+        run: echo "Unvetted crate(s) have no or stale upstream cargo-vet audits; flagged for local evaluation."
 
   verify-actions:
     if: >-

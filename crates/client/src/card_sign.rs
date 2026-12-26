@@ -466,7 +466,7 @@ fn sign_dispatch_by_alg<T: CardTransport>(
 ) -> Result<(Vec<u8>, LocalVerifyOutcome), SignErrorKind> {
     match cert.spki.algorithm() {
         PublicKeyAlgorithm::Rsa { .. } => {
-            let pubkey = extract_rsa_public_key(cert.spki.as_der())
+            let pubkey = extract_rsa_public_key(&cert.spki.to_der())
                 .ok_or(SignErrorKind::UnsupportedKeyType(slot))?;
             let raw = key
                 .sign_prehashed_sha256_rsa(input_sha256)
@@ -619,6 +619,9 @@ struct SignChainOutput {
 
 fn auth_err_to_sign_kind<TE: fmt::Display>(_slot: SignSlot, error: AuthError<TE>) -> SignErrorKind {
     match error {
+        AuthError::ActivationRequired(_)
+        | AuthError::ActivationUnconfirmed
+        | AuthError::ActivationChannelRefused => SignErrorKind::Transport(error.to_string()),
         AuthError::Transport(t) => SignErrorKind::Transport(format!("{t}")),
         AuthError::Outcome(o) => SignErrorKind::Transport(format!("{o}")),
         AuthError::PinLength(r) => SignErrorKind::Transport(format!("{r}")),
@@ -723,6 +726,13 @@ fn sign_chain<T: CardTransport>(
         .map_err(|e| auth_err_to_sign_kind(slot, e))?;
     check_retry_floor_with_scheme(slot.pin_slot().into(), status, scheme)
         .map_err(SignErrorKind::RetryFloor)?;
+    refineid_auth::activation::require_activated(
+        transport,
+        scheme,
+        None,
+        Some((slot.pin_slot(), status)),
+    )
+    .map_err(|e| auth_err_to_sign_kind(slot, e))?;
     let pin_blocked = matches!(status, PinStatus::Locked)
         || matches!(status, PinStatus::Remaining(retries) if retries.is_exhausted());
     if slot == SignSlot::Qualified && scheme == PinReferenceScheme::Estonian && !pin_blocked {

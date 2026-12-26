@@ -11,6 +11,7 @@ name: packages
 # signing, and publishes the signed Ubuntu and FreeBSD repositories to
 # GitHub Pages.
 #
+# A build_only run stops after the unsigned package builds and Cargo cache saves.
 # A manual run (`workflow_dispatch`) builds packages and signed repositories
 # as workflow artifacts without creating a GitHub Release; it deploys to
 # GitHub Pages only when `republish_pages` is explicitly set to `true`.
@@ -22,6 +23,11 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      build_only:
+        description: 'Build packages and warm Cargo caches without signing or publishing'
+        required: false
+        default: false
+        type: boolean
       republish_pages:
         description: 'Deploy rebuilt repository site (from existing releases) to GitHub Pages'
         required: false
@@ -33,12 +39,17 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
+  PACKAGE_BUILD_EVENT: ${{ github.event_name }}
 
 jobs:
   prepare:
     name: Version and core revision
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      caches: ${{ steps.caches.outputs.runs }}
       version: ${{ steps.resolve.outputs.version }}
       build-number: ${{ steps.resolve.outputs.build-number }}
       core-revision: ${{ steps.resolve.outputs.core-revision }}
@@ -52,6 +63,10 @@ jobs:
         run: |
           [ -z "${REFINEID_BUILD_MARK+set}" ] || { echo "::error::a release carries no REFINEID_BUILD_MARK"; exit 1; }
           day="$(script/version.sh --day)"
+          if [ "${{ inputs.build_only && inputs.republish_pages }}" = true ]; then
+            echo "::error::Choose either build_only or republish_pages"
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
             if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
@@ -77,9 +92,46 @@ jobs:
           echo "build-number=${version##*.}" >> "$GITHUB_OUTPUT"
           echo "core-revision=$core_revision" >> "$GITHUB_OUTPUT"
 
+      # Only accept dependency archives from this workflow, on the same
+      # commit and branch. Release tags read the corresponding main run.
+      - name: Find verified Cargo cache runs
+        id: caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="$GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then branch=main; fi
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$api/workflows/packages.yml/runs?event=workflow_dispatch&status=success&head_sha=$GITHUB_SHA&per_page=100" |
+            jq -c --arg branch "$branch" --arg sha "$GITHUB_SHA" \
+              '[.workflow_runs[] | select(.head_branch == $branch and .head_sha == $sha) | .id]') || {
+            echo "::warning::Could not list Cargo cache runs, building from scratch"
+            runs='[]'
+          }
+          caches='{}'
+          if [ "$runs" != '[]' ]; then
+            for platform in ubuntu-amd64 ubuntu-arm64 freebsd-amd64; do
+              source=$(gh api "$api/artifacts?name=cargo-$platform-$GITHUB_SHA&per_page=100" |
+                jq -r --argjson runs "$runs" \
+                  '[.artifacts[] | select(.expired == false) | .workflow_run.id | select(IN($runs[]))] | max // empty') || {
+                  echo "::warning::Could not list Cargo caches for $platform"
+                  continue
+                }
+              if [ -n "$source" ]; then
+                caches=$(jq -c --arg platform "$platform" --arg source "$source" \
+                  '.[$platform] = $source' <<< "$caches")
+              fi
+            done
+          fi
+          echo "runs=$caches" >> "$GITHUB_OUTPUT"
+
   deb:
     name: Ubuntu 26.04 ${{ matrix.arch }}
     needs: prepare
+    permissions:
+      contents: read
+      actions: read
     strategy:
       fail-fast: true
       matrix:
@@ -109,8 +161,22 @@ jobs:
           submodules: true
       - name: Install the Rust toolchain
         run: rustup toolchain install stable --profile minimal
+      - name: Restore Cargo dependencies
+        id: restore
+        continue-on-error: true
+        if: fromJSON(needs.prepare.outputs.caches)[format('ubuntu-{0}', matrix.arch)]
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.prepare.outputs.caches)[format('ubuntu-{0}', matrix.arch)] }}
+          name: cargo-ubuntu-${{ matrix.arch }}-${{ github.sha }}
+          path: cargo-cache
+          digest-mismatch: error
+      - name: Discard incomplete or unverified cache
+        if: steps.restore.outcome == 'failure'
+        run: rm -rf cargo-cache
       - name: Build packages
-        run: script/package-deb.sh
+        run: sh tools/package-with-cache.sh
       - name: Keep one architecture-independent package
         if: matrix.arch != 'amd64'
         run: rm -f target/deb/*_all.deb
@@ -124,10 +190,23 @@ jobs:
             target/deb/*.deb
             target/deb/SHA256SUMS.deb-${{ matrix.arch }}
           if-no-files-found: error
+      - name: Save Cargo dependencies
+        continue-on-error: true
+        if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-ubuntu-${{ matrix.arch }}-${{ github.sha }}
+          path: cargo-cache
+          retention-days: 7
+          compression-level: 1
+          if-no-files-found: error
 
   freebsd:
     name: FreeBSD 15 amd64
     needs: prepare
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     env:
       REFINEID_BUILD_NUMBER: ${{ needs.prepare.outputs.build-number }}
@@ -136,10 +215,24 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
-      - uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+      - name: Restore Cargo dependencies
+        id: restore
+        continue-on-error: true
+        if: fromJSON(needs.prepare.outputs.caches)['freebsd-amd64']
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ fromJSON(needs.prepare.outputs.caches)['freebsd-amd64'] }}
+          name: cargo-freebsd-amd64-${{ github.sha }}
+          path: cargo-cache
+          digest-mismatch: error
+      - name: Discard incomplete or unverified cache
+        if: steps.restore.outcome == 'failure'
+        run: rm -rf cargo-cache
+      - uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         with:
           release: '15.1'
-          envs: REFINEID_BUILD_NUMBER
+          envs: REFINEID_BUILD_NUMBER PACKAGE_BUILD_EVENT
           prepare: |
             pkg install -y git rust pkgconf cmake ninja evdev-proto \
               pcsc-lite libccid p11-kit nss xdg-desktop-portal-gtk \
@@ -147,7 +240,7 @@ jobs:
               wayland libxkbcommon dbus mesa-libs libX11 libXext libXinerama \
               libXcursor libXrender libXfixes libXft libXi libXrandr
           run: |
-            script/package-freebsd.sh
+            sh tools/package-with-cache.sh
             mkdir -p dist
             mv target/freebsd/*.pkg dist/
             (cd dist && for f in *.pkg; do printf '%s  %s\n' "$(sha256 -q "$f")" "$f"; done | sort -k2) > dist/SHA256SUMS.freebsd-amd64
@@ -158,6 +251,16 @@ jobs:
           path: |
             dist/*.pkg
             dist/SHA256SUMS.freebsd-amd64
+          if-no-files-found: error
+      - name: Save Cargo dependencies
+        continue-on-error: true
+        if: github.event_name == 'workflow_dispatch' && hashFiles('cargo-cache-ready') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cargo-freebsd-amd64-${{ github.sha }}
+          path: cargo-cache
+          retention-days: 7
+          compression-level: 1
           if-no-files-found: error
 
   release:
@@ -171,6 +274,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
+          digest-mismatch: error
+          pattern: '{deb-*,pkg-*}'
           merge-multiple: true
       - name: Verify package manifests and assemble SHA256SUMS
         run: |
@@ -193,7 +298,11 @@ jobs:
 
   repository:
     name: Signed repositories
-    if: ${{ !cancelled() && !failure() }}
+    if: >-
+      ${{ !cancelled() && github.repository == 'refineid/unix' &&
+          needs.deb.result == 'success' && needs.freebsd.result == 'success' &&
+          ((github.event_name == 'push' && needs.release.result == 'success') ||
+           (github.event_name == 'workflow_dispatch' && !inputs.build_only && github.ref == 'refs/heads/main')) }}
     needs: [deb, freebsd, release]
     runs-on: ubuntu-24.04
     environment: packages
@@ -204,15 +313,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Only a tag push adds freshly built packages; a manual run republishes
-      # from existing releases alone.
+      # A dry run signs only this build, even before the first release.
+      # An explicit republish uses only previously released packages.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || !inputs.republish_pages
         with:
           path: incoming
+          digest-mismatch: error
+          pattern: '{deb-*,pkg-*}'
           merge-multiple: true
       - name: Verify freshly built artifacts against build manifests
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' || !inputs.republish_pages
         run: |
           (
             cd incoming
@@ -221,25 +332,28 @@ jobs:
             rm -f SHA256SUMS.deb-* SHA256SUMS.freebsd-* SHA256SUMS.current
           )
       - name: Fetch and verify packages of every release
+        shell: bash
+        if: github.event_name == 'push' || inputs.republish_pages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p incoming
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --exclude-drafts --exclude-pre-releases \
               --json tagName --jq '.[].tagName' \
             | while read -r tag; do
                 [ -n "$tag" ] || continue
                 rel_dir="$(mktemp -d "$RUNNER_TEMP/release-XXXXXX")"
                 gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
                   --dir "$rel_dir" \
-                  --pattern '*.deb' --pattern '*.pkg' --pattern 'SHA256SUMS' || true
-                if [ -f "$rel_dir/SHA256SUMS" ]; then
-                  (cd "$rel_dir" && sha256sum -c SHA256SUMS)
-                fi
+                  --pattern '*.deb' --pattern '*.pkg' --pattern 'SHA256SUMS'
+                (cd "$rel_dir" && sha256sum --strict -c SHA256SUMS)
                 for pkg in "$rel_dir"/*.deb "$rel_dir"/*.pkg; do
                   [ -f "$pkg" ] || continue
                   base="$(basename "$pkg")"
-                  if [ ! -f "incoming/$base" ]; then
+                  grep -Fqx "$(cd "$rel_dir" && sha256sum -- "$base")" "$rel_dir/SHA256SUMS"
+                  if [ -f "incoming/$base" ]; then
+                    cmp "$pkg" "incoming/$base"
+                  else
                     cp "$pkg" "incoming/$base"
                   fi
                 done
@@ -259,7 +373,7 @@ jobs:
       # The action passes the variables named in envs to the VM over ssh
       # SendEnv; the key exists only in this step's environment.
       - name: Build the FreeBSD repository
-        uses: vmactions/freebsd-vm@811efaaac0668df8bfb8308c3ec997b5ab50037b # v1.6.0
+        uses: vmactions/freebsd-vm@ce0e1b31d546d0c27ad43c9ec18f10bca2487915 # v1.6.1
         env:
           PKG_SIGNING_KEY: ${{ secrets.PKG_SIGNING_KEY }}
         with:
@@ -271,9 +385,15 @@ jobs:
             trap 'rm -f "$key"' EXIT
             printf '%s\n' "$PKG_SIGNING_KEY" > "$key"
             script/package-repo.sh freebsd "$key" incoming site
-      - name: Write the front page
-        run: script/package-site.sh site
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+      - name: Verify the project site and report public signing identities
+        run: |
+          script/package-site.sh site
+          grep -Fq 'https://refineid.github.io/unix/freebsd/${ABI}' site/index.html
+          grep -Fq 'URIs: https://refineid.github.io/unix/ubuntu' site/index.html
+          test -s site/freebsd/FreeBSD:15:amd64/packagesite.pkg
+          test -s site/ubuntu/dists/resolute/InRelease
+          cat site/ubuntu/refineid.asc.fingerprint site/freebsd/refineid.pub.sha256
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: site
 

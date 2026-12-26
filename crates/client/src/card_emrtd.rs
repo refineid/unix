@@ -288,13 +288,13 @@ where
 impl fmt::Display for EmrtdReadReport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let m = &self.data.mrz;
-        let format_label = match m.format {
+        let format_label = match m.format() {
             MrzFormat::Td1 => "TD1 (ID card)",
             MrzFormat::Td3 => "TD3 (passport)",
         };
         writeln!(f, "reader:           {}", self.reader)?;
         writeln!(f, "MRZ format:       {format_label}")?;
-        writeln!(f, "document type:    {}", m.document_type)?;
+        writeln!(f, "document type:    {}", m.document_type())?;
         writeln!(f, "issuing country:  {}", m.issuing_country)?;
         writeln!(f, "document number:  {}", m.document_number)?;
         writeln!(f, "nationality:      {}", m.nationality)?;

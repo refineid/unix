@@ -5,7 +5,8 @@ name: track-core-main
 # Hourly compatibility check and automatic core-submodule bump against
 # refineid/core main. Fast precheck exits in ~2s when core has not moved.
 # Verification runs with read-only permissions; opening and squash-merging
-# the PR runs in a separate job with zero Nix/Cargo execution.
+# the PR runs in a separate job with zero Nix/Cargo execution. Incompatible
+# core updates are tracked silently for 24h before notifying the maintainer.
 on:
   schedule:
     - cron: '15 * * * *'
@@ -19,6 +20,7 @@ permissions: {}
 
 env:
   MAINTAINER: petri-koistinen-refineid
+  GRACE_HOURS: '24'
 
 jobs:
   check:
@@ -26,11 +28,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      issues: read
     outputs:
       base_sha: ${{ steps.precheck.outputs.base_sha }}
       moved: ${{ steps.precheck.outputs.moved }}
       core_sha: ${{ steps.precheck.outputs.core_sha }}
       short_sha: ${{ steps.precheck.outputs.short_sha }}
+      open_tracking: ${{ steps.precheck.outputs.open_tracking }}
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,6 +44,9 @@ jobs:
 
       - name: Fast precheck whether refineid/core main moved
         id: precheck
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
@@ -53,10 +60,22 @@ jobs:
           fi
           if [ "$current" = "$upstream" ]; then
             echo "moved=no" >> "$GITHUB_OUTPUT"
+            echo "short_sha=${current:0:12}" >> "$GITHUB_OUTPUT"
+            if open_tracking="$(gh issue list --label core-tracking --author 'app/github-actions' --state open --json number --jq '.[0].number // empty')"; then
+              open_tracking="$(printf '%s' "$open_tracking" | tr -d '[:space:]')"
+              if ! grep -Eq '^[0-9]+$' <<< "$open_tracking"; then
+                open_tracking=""
+              fi
+            else
+              echo "::warning::Could not query open core-tracking issues during precheck; delegating to close-tracking-issue" >&2
+              open_tracking="retry"
+            fi
+            echo "open_tracking=${open_tracking}" >> "$GITHUB_OUTPUT"
           else
             echo "moved=yes" >> "$GITHUB_OUTPUT"
             echo "core_sha=$upstream" >> "$GITHUB_OUTPUT"
             echo "short_sha=${upstream:0:12}" >> "$GITHUB_OUTPUT"
+            echo "open_tracking=" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install Nix
@@ -181,9 +200,53 @@ jobs:
             -f sha="$head_sha" \
             -f commit_title="${title} (#${pr_num})" \
             -f commit_message=""
-          number="$(gh issue list --label core-tracking --state open --json number --jq '.[0].number')"
-          if [ -n "$number" ]; then
-            gh issue close "$number" --comment "Resolved by ${pr_url} (core updated to \`${SHORT_SHA}\`)."
+          issue_json="$(gh issue list --label core-tracking --author 'app/github-actions' --state open --json number,body --jq '.[0] // empty')"
+          if [ -n "$issue_json" ]; then
+            number="$(jq -r '.number' <<< "$issue_json")"
+            existing_body="$(jq -r '.body // ""' <<< "$issue_json")"
+            resolution="Resolved by ${pr_url} (core updated to \`${SHORT_SHA}\`)."
+            if ! grep -Fq -- "$resolution" <<< "$existing_body"; then
+              if [ -n "$existing_body" ]; then
+                resolved_body="$(printf '%s\n\n%s' "$existing_body" "$resolution")"
+              else
+                resolved_body="$resolution"
+              fi
+              gh issue edit "$number" --body "$resolved_body"
+            fi
+            gh issue close "$number"
+          fi
+
+  close-tracking-issue:
+    name: Close resolved core-tracking issue
+    needs: check
+    if: needs.check.result == 'success' && needs.check.outputs.moved == 'no' && needs.check.outputs.open_tracking != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Close open core-tracking issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SHORT_SHA: ${{ needs.check.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          issue_json="$(gh issue list --label core-tracking --author 'app/github-actions' --state open --json number,body --jq '.[0] // empty')"
+          if [ -n "$issue_json" ]; then
+            number="$(jq -r '.number' <<< "$issue_json")"
+            existing_body="$(jq -r '.body // ""' <<< "$issue_json")"
+            resolution="Resolved on \`main\` (core is at \`${SHORT_SHA}\`)."
+            if ! grep -Fq -- "$resolution" <<< "$existing_body"; then
+              if [ -n "$existing_body" ]; then
+                resolved_body="$(printf '%s\n\n%s' "$existing_body" "$resolution")"
+              else
+                resolved_body="$resolution"
+              fi
+              gh issue edit "$number" --body "$resolved_body"
+            fi
+            gh issue close "$number"
           fi
 
   report:
@@ -215,13 +278,35 @@ jobs:
             label="unresolved"
             key="unresolved"
           fi
-          marker="<!-- core-tracking:sha=${key} -->"
-          body="$(printf 'The hourly compatibility check against `refineid/core` `main` (%s) failed. See the latest run: %s\n\n%s' "$label" "$RUN_URL" "$marker")"
+          sha_marker="<!-- core-tracking:sha=${key} -->"
+          notified_marker="<!-- core-tracking:notified=yes -->"
+          base_body="$(printf 'The hourly compatibility check against `refineid/core` `main` (%s) failed. See the latest run: %s\n\n%s' "$label" "$RUN_URL" "$sha_marker")"
           gh label create core-tracking --description 'The head of refineid/core main does not build here' --color B60205 --force
-          number="$(gh issue list --label core-tracking --state open --json number --jq '.[0].number // empty')"
-          if [ -z "$number" ]; then
-            gh issue create --title 'The head of refineid/core main does not build here' --label core-tracking --assignee "$MAINTAINER" \
-              --body "$body"
+          issue_json="$(gh issue list --label core-tracking --author 'app/github-actions' --state open --json number,createdAt,body,assignees,comments --jq '.[0] // empty')"
+          if [ -z "$issue_json" ]; then
+            gh issue create --title 'The head of refineid/core main does not build here' --label core-tracking \
+              --body "$base_body"
           else
+            number="$(jq -r '.number' <<< "$issue_json")"
+            created_at="$(jq -r '.createdAt' <<< "$issue_json")"
+            notified="$(jq -r --arg maintainer "$MAINTAINER" --arg marker "$notified_marker" '
+              if ((.body // "") | contains($marker))
+                or any(.assignees[]?; .login == $maintainer)
+                or any(.comments[]?; ((.author.login // "") == "github-actions" or (.author.login // "") == "app/github-actions") and ((.body // "") | contains($marker)))
+              then "yes" else "no" end
+            ' <<< "$issue_json")"
+            created_epoch="$(date -u -d "$created_at" +%s)"
+            now_epoch="$(date -u +%s)"
+            grace_seconds=$((GRACE_HOURS * 3600))
+            if [ "$notified" = "no" ] && [ $((now_epoch - created_epoch)) -ge "$grace_seconds" ]; then
+              comment_body="$(printf '@%s `refineid/core` `main` (%s) has failed to build here for over %s hours. See the latest run: %s\n\n%s' "$MAINTAINER" "$label" "$GRACE_HOURS" "$RUN_URL" "$notified_marker")"
+              gh issue comment "$number" --body "$comment_body"
+              notified="yes"
+            fi
+            if [ "$notified" = "yes" ]; then
+              body="$(printf '%s\n%s' "$base_body" "$notified_marker")"
+            else
+              body="$base_body"
+            fi
             gh issue edit "$number" --body "$body"
           fi

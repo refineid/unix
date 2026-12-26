@@ -136,10 +136,10 @@ jobs:
           set -euo pipefail
           body="The weekly \`flake-update\` workflow failed (\`check=${CHECK_RESULT}\`, \`open-pr=${MERGE_RESULT}\`). See the latest run: ${RUN_URL}"
           gh label create flake-update --description 'The weekly flake.lock update failed' --color B60205 --force
-          number="$(gh issue list --label flake-update --state open --json number --jq '.[0].number // empty')"
+          number="$(gh issue list --label flake-update --author 'app/github-actions' --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
-            gh issue create --title 'flake.lock update failed' --label flake-update --assignee "$MAINTAINER" \
-              --body "$body"
+            gh issue create --title 'flake.lock update failed' --label flake-update \
+              --body "@${MAINTAINER} ${body}"
           else
             gh issue edit "$number" --body "$body"
           fi

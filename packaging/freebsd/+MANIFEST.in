@@ -21,10 +21,10 @@ enables Bluetooth LE on USB Bluetooth adapters:
   service pcscd restart
   service devd restart
 
-Security note (multi-user hosts): pcscd is configured with --disable-polkit
-because FreeBSD has no logind seat. On multi-user systems, any local account
-can reach an inserted card and exhaust its PIN/PUK retry counters; restrict
-the pcscd socket or remove the card when unattended.
+Check sysrc -n pcscd_flags before starting pcscd. A retained
+--disable-polkit lets other accounts use your card. Check reader access
+with pcsc_scan -r in an active local desktop session. See
+https://github.com/refineid/unix/blob/main/Documentation/reference/install-freebsd.md
 EOD
   },
   { type: upgrade, message: <<EOD
@@ -33,9 +33,10 @@ enables Bluetooth LE on USB Bluetooth adapters:
   service pcscd restart
   service devd restart
 
-Security note (multi-user hosts): pcscd runs with --disable-polkit on
-FreeBSD; on multi-user systems, restrict the pcscd socket or remove the
-card when unattended so other accounts cannot exhaust PIN/PUK counters.
+This upgrade preserves pcscd_flags. Check sysrc -n pcscd_flags for
+--disable-polkit, which lets other accounts use your card. Review the
+FreeBSD installation guide before restarting pcscd:
+https://github.com/refineid/unix/blob/main/Documentation/reference/install-freebsd.md
 EOD
   },
   { type: remove, message: <<EOD

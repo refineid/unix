@@ -1462,7 +1462,7 @@ mod tests {
         offering
             .remote_offer(&context, now)
             .certificate()
-            .map(|certificate| certificate.as_der().to_vec())
+            .map(SessionCertificate::to_der)
     }
 
     #[test]
