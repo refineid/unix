@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 name: refresh-vet-imports
 
-# Weekly refresh of supply-chain/imports.lock from configured upstream audit
-# registries (Mozilla, Google, Bytecode Alliance, ISRG, Embark Studios).
+# Daily refresh of supply-chain/imports.lock from configured upstream audit
+# registries (Mozilla, Google, Bytecode Alliance, ISRG, Embark Studios)
+# and daily re-check of waiting-for-vet Cargo Dependabot pull requests.
 # Never modifies audits.toml, config.toml, or Cargo.lock.
 on:
   schedule:
-    - cron: '0 4 * * 0'
+    - cron: '0 4 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -26,6 +27,7 @@ jobs:
     outputs:
       base_sha: ${{ steps.regen.outputs.base_sha }}
       changed: ${{ steps.regen.outputs.changed }}
+      manifest_sha: ${{ steps.regen.outputs.manifest_sha }}
     steps:
       - name: Check out main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,25 +51,64 @@ jobs:
           echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           cargo vet regenerate imports
           cargo vet --locked
-          if git diff --quiet -- supply-chain/imports.lock; then
-            echo "changed=no" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^supply-chain/imports\.lock$' || true)"
-          if [ -n "$unexpected" ]; then
-            echo "::error::Unexpected files modified by cargo vet regenerate imports: $unexpected" >&2
-            exit 1
-          fi
-          rm -rf "$ARTIFACT_DIR"
-          mkdir -p "$ARTIFACT_DIR"
-          cp supply-chain/imports.lock "$ARTIFACT_DIR/imports.lock"
-          echo "changed=yes" >> "$GITHUB_OUTPUT"
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import shutil
+          import subprocess
+          import sys
+          import tomllib
+
+          allowed = {"supply-chain/imports.lock"}
+          st = subprocess.run(["git", "status", "--porcelain", "-z"], capture_output=True, check=True)
+          entries = [e for e in st.stdout.split(b"\x00") if e]
+          changed: list[str] = []
+          for raw in entries:
+              text = raw.decode("utf-8", errors="strict")
+              if len(text) < 4 or text[:2] != " M":
+                  print(f"::error::Unexpected git status entry after regenerate imports: {text!r}", file=sys.stderr)
+                  sys.exit(1)
+              rel = text[3:]
+              if rel not in allowed:
+                  print(f"::error::Unexpected file modified by cargo vet regenerate imports: {rel}", file=sys.stderr)
+                  sys.exit(1)
+              changed.append(rel)
+
+          gh_out = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          if not changed:
+              with gh_out.open("a", encoding="utf-8") as fh:
+                  fh.write("changed=no\nmanifest_sha=\n")
+              sys.exit(0)
+
+          artifact_dir = pathlib.Path(os.environ["ARTIFACT_DIR"])
+          if artifact_dir.exists():
+              shutil.rmtree(artifact_dir)
+          src = pathlib.Path("supply-chain/imports.lock")
+          if src.is_symlink() or not src.is_file():
+              print("::error::Invalid supply-chain/imports.lock", file=sys.stderr)
+              sys.exit(1)
+          raw = src.read_bytes()
+          doc = tomllib.loads(raw.decode("utf-8"))
+          if not set(doc.keys()).issubset({"audits", "publisher"}):
+              print(f"::error::Unexpected top-level keys in supply-chain/imports.lock: {sorted(doc.keys())}", file=sys.stderr)
+              sys.exit(1)
+          dest = artifact_dir / "supply-chain/imports.lock"
+          dest.parent.mkdir(parents=True, exist_ok=True)
+          dest.write_bytes(raw)
+          manifest_bytes = (json.dumps({"schema_version": 1, "files": {"supply-chain/imports.lock": hashlib.sha256(raw).hexdigest()}}, indent=2, sort_keys=True) + "\n").encode("utf-8")
+          (artifact_dir / "manifest.json").write_bytes(manifest_bytes)
+          manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
+          with gh_out.open("a", encoding="utf-8") as fh:
+              fh.write(f"changed=yes\nmanifest_sha={manifest_sha}\n")
+          PY
 
       - name: Upload refreshed imports.lock artifact
         if: steps.regen.outputs.changed == 'yes'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: vet-imports
+          name: vet-imports-${{ steps.regen.outputs.manifest_sha }}
           path: ${{ runner.temp }}/vet-imports-artifact
           if-no-files-found: error
 
@@ -76,9 +117,12 @@ jobs:
     needs: refresh
     if: needs.refresh.outputs.changed == 'yes'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
     steps:
       # Runs zero Cargo code while holding write permissions.
       - name: Check out main
@@ -90,56 +134,311 @@ jobs:
       - name: Download refreshed imports.lock artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: vet-imports
+          name: vet-imports-${{ needs.refresh.outputs.manifest_sha }}
           path: ${{ runner.temp }}/vet-imports-artifact
 
       - name: Open and squash-merge imports.lock refresh pull request
+        id: merge
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BASE_SHA: ${{ needs.refresh.outputs.base_sha }}
+          MANIFEST_SHA: ${{ needs.refresh.outputs.manifest_sha }}
           ARTIFACT_DIR: ${{ runner.temp }}/vet-imports-artifact
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           if [ "$(git rev-parse HEAD)" != "$BASE_SHA" ]; then
             echo "main advanced since refresh started; deferring to next run"
+            echo "merged=no" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          cp "$ARTIFACT_DIR/imports.lock" supply-chain/imports.lock
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+          import tomllib
+
+          artifact_dir = pathlib.Path(os.environ["ARTIFACT_DIR"]).resolve()
+          expected_manifest_sha = os.environ["MANIFEST_SHA"]
+          allowed = ("supply-chain/imports.lock",)
+          allowed_set = set(allowed) | {"manifest.json"}
+          for p in artifact_dir.rglob("*"):
+              if p.is_symlink():
+                  print(f"::error::Symlink in artifact: {p}", file=sys.stderr)
+                  sys.exit(1)
+              if p.is_file():
+                  rel = p.relative_to(artifact_dir).as_posix()
+                  if rel not in allowed_set:
+                      print(f"::error::Unexpected artifact file: {rel}", file=sys.stderr)
+                      sys.exit(1)
+          mpath = artifact_dir / "manifest.json"
+          if mpath.is_symlink() or not mpath.is_file():
+              print("::error::Missing manifest.json in artifact", file=sys.stderr)
+              sys.exit(1)
+          mbytes = mpath.read_bytes()
+          if hashlib.sha256(mbytes).hexdigest() != expected_manifest_sha:
+              print("::error::Artifact manifest.json digest mismatch", file=sys.stderr)
+              sys.exit(1)
+          manifest = json.loads(mbytes.decode("utf-8"))
+          if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or not isinstance(manifest.get("files"), dict):
+              print("::error::Invalid manifest.json schema", file=sys.stderr)
+              sys.exit(1)
+          if set(manifest["files"].keys()) != set(allowed):
+              print("::error::Unexpected manifest file set", file=sys.stderr)
+              sys.exit(1)
+          src = artifact_dir / "supply-chain/imports.lock"
+          if src.is_symlink() or not src.is_file():
+              print("::error::Missing artifact file: supply-chain/imports.lock", file=sys.stderr)
+              sys.exit(1)
+          raw = src.read_bytes()
+          if hashlib.sha256(raw).hexdigest() != manifest["files"]["supply-chain/imports.lock"]:
+              print("::error::Digest mismatch for supply-chain/imports.lock", file=sys.stderr)
+              sys.exit(1)
+          doc = tomllib.loads(raw.decode("utf-8"))
+          if not set(doc.keys()).issubset({"audits", "publisher"}):
+              print(f"::error::Unexpected TOML keys in artifact: {sorted(doc.keys())}", file=sys.stderr)
+              sys.exit(1)
+          pathlib.Path("supply-chain/imports.lock").write_bytes(raw)
+          PY
           if git diff --quiet -- supply-chain/imports.lock; then
             echo "imports.lock already up to date"
+            echo "merged=no" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git add supply-chain/imports.lock
-          unexpected="$(git status --porcelain | awk '{print $2}' | grep -Ev '^supply-chain/imports\.lock$' || true)"
-          if [ -n "$unexpected" ]; then
-            echo "::error::Unexpected files in update-main workspace: $unexpected" >&2
-            exit 1
-          fi
-          branch="refresh-vet-imports/$(date -u +%Y%m%d)"
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import subprocess
+          import sys
+
+          st = subprocess.run(["git", "status", "--porcelain", "-z"], capture_output=True, check=True)
+          for raw in [e for e in st.stdout.split(b"\x00") if e]:
+              text = raw.decode("utf-8", errors="strict")
+              if text != "M  supply-chain/imports.lock":
+                  print(f"::error::Unexpected staged state in update-main: {text!r}", file=sys.stderr)
+                  sys.exit(1)
+          PY
+          branch="refresh-vet-imports/${RUN_ID}-${RUN_ATTEMPT}"
           title="Refresh cargo-vet imported audits"
+          pushed=no
+          pr_num=""
+          merged=no
+          head_sha=""
+          cleanup() {
+            if [ "$merged" != "yes" ] && [ -n "$pr_num" ]; then
+              gh pr close "$pr_num" >/dev/null 2>&1 || true
+            fi
+            if [ "$pushed" = "yes" ] && [ -n "$head_sha" ]; then
+              git push --force-with-lease="refs/heads/${branch}:${head_sha}" origin --delete "$branch" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+          live_main="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq '.object.sha')"
+          if [ "$live_main" != "$BASE_SHA" ]; then
+            echo "main advanced before push; deferring to next run"
+            echo "merged=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           git config user.name "Petri Koistinen"
           git config user.email "petri.koistinen@refineid.fi"
           git checkout -b "$branch"
           git commit -m "$title"
-          git push --force-with-lease -u origin "$branch"
-          pr_url="$(gh pr list --head "$branch" --state open --json url --jq '.[0].url')"
-          if [ -z "$pr_url" ]; then
-            pr_url="$(gh pr create --base main --head "$branch" --title "$title" --body "Automated weekly refresh of \`supply-chain/imports.lock\` from configured upstream audit registries.")"
-          fi
           head_sha="$(git rev-parse HEAD)"
+          git push --force-with-lease="refs/heads/${branch}:" origin "HEAD:refs/heads/${branch}"
+          pushed=yes
+          pr_url="$(gh pr create --base main --head "$branch" --title "$title" --body "Automated refresh of \`supply-chain/imports.lock\` from configured upstream audit registries.")"
           pr_num="${pr_url##*/}"
-          gh api -X PUT "repos/${GH_REPO}/pulls/${pr_num}/merge" \
+          live_main="$(gh api "repos/${GH_REPO}/git/ref/heads/main" --jq '.object.sha')"
+          if [ "$live_main" != "$BASE_SHA" ]; then
+            echo "main advanced before merge; closing PR #${pr_num} and deferring to next run"
+            echo "merged=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          merge_json="$(gh api -X PUT "repos/${GH_REPO}/pulls/${pr_num}/merge" \
             -f merge_method=squash \
             -f sha="$head_sha" \
             -f commit_title="${title} (#${pr_num})" \
-            -f commit_message=""
+            -f commit_message="")"
+          merged_flag="$(jq -r '.merged' <<< "$merge_json")"
+          landed_sha="$(jq -r '.sha // empty' <<< "$merge_json")"
+          if [ "$merged_flag" != "true" ] || [ -z "$landed_sha" ]; then
+            echo "::error::Merge response did not confirm merged=true: ${merge_json}" >&2
+            exit 1
+          fi
+          merged=yes
+          landed_parents="$(gh api "repos/${GH_REPO}/git/commits/${landed_sha}" --jq '.parents | map(.sha) | join(",")')"
+          if [ "$landed_parents" != "$BASE_SHA" ]; then
+            echo "::error::Post-merge parent mismatch on ${landed_sha}: expected ${BASE_SHA}, got ${landed_parents}" >&2
+            exit 1
+          fi
+          echo "merged=yes" >> "$GITHUB_OUTPUT"
+
+  recheck-waiting-prs:
+    name: Recheck waiting-for-vet Cargo pull requests
+    needs: [refresh, update-main]
+    if: always() && needs.refresh.result == 'success' && (needs.update-main.result == 'skipped' || (needs.update-main.result == 'success' && needs.update-main.outputs.merged != 'yes'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Trigger bounded verifier rerun for settled waiting-for-vet Cargo PRs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERIFIER_WORKFLOW: dependabot-verify.yml
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import datetime as dt
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          repo = os.environ["GH_REPO"]
+          wf_file = os.environ["VERIFIER_WORKFLOW"]
+          now = dt.datetime.now(dt.timezone.utc)
+          hold_labels = {"do-not-merge", "hold", "manual-review"}
+          marker_re = re.compile(r"^Verify Dependabot pull request on [0-9a-f]{40,64}(?: manifest [0-9a-f]{64})?$")
+
+          class ApiError(RuntimeError):
+              def __init__(self, msg: str, *, fatal: bool = False) -> None:
+                  super().__init__(msg)
+                  self.fatal = fatal
+
+          def gh_api(path: str, *, method: str = "GET", paginate: bool = False):
+              cmd = ["gh", "api", "-X", method]
+              if paginate:
+                  cmd.extend(["--paginate", "--slurp"])
+              cmd.append(path)
+              res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+              if res.returncode != 0:
+                  err = (res.stderr or res.stdout).strip()
+                  fatal = any(tok in err.lower() for tok in ("401", "rate limit", "bad credentials", "429"))
+                  raise ApiError(f"{method} {path} failed: {err[:300]}", fatal=fatal)
+              if not res.stdout.strip():
+                  return None
+              parsed = json.loads(res.stdout)
+              if paginate:
+                  flat = []
+                  for page in parsed:
+                      if isinstance(page, list):
+                          flat.extend(page)
+                  return flat
+              return parsed
+
+          def parse_ts(raw: str | None) -> dt.datetime | None:
+              if not raw:
+                  return None
+              return dt.datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+
+          pulls = gh_api(f"repos/{repo}/pulls?state=open&base=main&per_page=100", paginate=True)
+          candidates: list[tuple[dt.datetime, int, int, str]] = []
+          errors: list[str] = []
+
+          for pr in pulls:
+              user = pr.get("user") or {}
+              if user.get("login") != "dependabot[bot]" or user.get("id") != 49699333:
+                  continue
+              if pr.get("draft"):
+                  continue
+              head = pr.get("head") or {}
+              if (head.get("repo") or {}).get("full_name") != repo:
+                  continue
+              head_ref = str(head.get("ref") or "")
+              head_sha = str(head.get("sha") or "")
+              if not head_ref.startswith("dependabot/cargo/") or not head_sha:
+                  continue
+              labels = {str(lb.get("name", "")) for lb in (pr.get("labels") or [])}
+              if "waiting-for-vet" not in labels or (labels & hold_labels):
+                  continue
+              pr_num = int(pr["number"])
+              try:
+                  runs_data = gh_api(
+                      f"repos/{repo}/actions/workflows/{wf_file}/runs?event=pull_request&head_sha={head_sha}&per_page=30"
+                  )
+                  matching = []
+                  for r in (runs_data.get("workflow_runs") or []):
+                      if (
+                          (r.get("head_repository") or {}).get("full_name") != repo
+                          or r.get("head_branch") != head_ref
+                          or r.get("head_sha") != head_sha
+                          or r.get("event") != "pull_request"
+                      ):
+                          continue
+                      prs = r.get("pull_requests")
+                      if isinstance(prs, list) and prs:
+                          pr_nums = {int(p["number"]) for p in prs if isinstance(p, dict) and "number" in p}
+                          if pr_num not in pr_nums:
+                              continue
+                      matching.append(r)
+                  if not matching:
+                      continue
+                  latest = max(matching, key=lambda r: (int(r.get("run_number", 0)), int(r.get("id", 0))))
+                  if latest.get("status") != "completed" or latest.get("conclusion") != "success":
+                      continue
+                  created_at = parse_ts(latest.get("created_at"))
+                  completed_at = parse_ts(latest.get("updated_at")) or created_at
+                  if created_at is None or completed_at is None:
+                      continue
+                  if (now - created_at) >= dt.timedelta(days=29):
+                      continue
+                  if (now - completed_at) < dt.timedelta(hours=20):
+                      continue
+                  run_id = int(latest["id"])
+                  attempt = int(latest.get("run_attempt", 1))
+                  jobs_data = gh_api(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+                  vet_jobs = [j for j in (jobs_data.get("jobs") or []) if j.get("name") == "verify-vet"]
+                  if len(vet_jobs) != 1 or vet_jobs[0].get("conclusion") != "success":
+                      continue
+                  steps = vet_jobs[0].get("steps") or []
+                  has_skipped_marker = any(
+                      marker_re.fullmatch(str(s.get("name", ""))) and s.get("conclusion") == "skipped"
+                      for s in steps
+                  )
+                  has_succeeded_marker = any(
+                      marker_re.fullmatch(str(s.get("name", ""))) and s.get("conclusion") == "success"
+                      for s in steps
+                  )
+                  if not has_skipped_marker or has_succeeded_marker:
+                      continue
+                  candidates.append((completed_at, pr_num, run_id, head_ref))
+              except ApiError as exc:
+                  errors.append(f"PR #{pr_num}: {exc}")
+                  if exc.fatal:
+                      break
+
+          candidates.sort(key=lambda item: (item[0], item[1]))
+          triggered = 0
+          for _, pr_num, run_id, head_ref in candidates[:10]:
+              try:
+                  gh_api(f"repos/{repo}/actions/runs/{run_id}/rerun", method="POST")
+                  print(f"Requested verifier rerun of run {run_id} for PR #{pr_num} ({head_ref})")
+                  triggered += 1
+              except ApiError as exc:
+                  errors.append(f"PR #{pr_num} rerun {run_id}: {exc}")
+                  if exc.fatal:
+                      break
+
+          print(f"Recheck complete: triggered {triggered} rerun(s) out of {len(candidates)} eligible.")
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}", file=sys.stderr)
+              sys.exit(1)
+          PY
 
   report:
     name: Report a cargo-vet import refresh failure
-    needs: [refresh, update-main]
-    if: always() && (needs.refresh.result == 'failure' || needs.update-main.result == 'failure')
+    needs: [refresh, update-main, recheck-waiting-prs]
+    if: always() && (needs.refresh.result == 'failure' || needs.update-main.result == 'failure' || needs.recheck-waiting-prs.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -153,11 +452,12 @@ jobs:
           MAINTAINER: petri-koistinen-refineid
           REFRESH_RESULT: ${{ needs.refresh.result }}
           MERGE_RESULT: ${{ needs.update-main.result }}
+          RECHECK_RESULT: ${{ needs.recheck-waiting-prs.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          body="The weekly \`refresh-vet-imports\` workflow failed (\`refresh=${REFRESH_RESULT}\`, \`update-main=${MERGE_RESULT}\`). See the latest run: ${RUN_URL}"
-          gh label create vet-import-refresh --description 'The weekly cargo-vet import refresh failed' --color B60205 --force
+          body="The daily \`refresh-vet-imports\` workflow failed (\`refresh=${REFRESH_RESULT}\`, \`update-main=${MERGE_RESULT}\`, \`recheck-waiting-prs=${RECHECK_RESULT}\`). See the latest run: ${RUN_URL}"
+          gh label create vet-import-refresh --description 'The cargo-vet import refresh failed' --color B60205 --force
           number="$(gh issue list --label vet-import-refresh --author 'app/github-actions' --state open --json number --jq '.[0].number // empty')"
           if [ -z "$number" ]; then
             gh issue create --title 'cargo-vet import refresh failed' --label vet-import-refresh \
