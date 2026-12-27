@@ -6,7 +6,7 @@
 //!
 //! The custodian here is test scaffolding, not a product: the real
 //! custodians are the holder's phones. It speaks the exact wire of RAPP
-//! v26.12.26 so the requester is exercised end to end - code pairing
+//! v26.12.27 so the requester is exercised end to end - code pairing
 //! through `CPace` KC2 and `Noise_XXpsk3` with grant agreement, `Noise_KK`
 //! sessions opened by the custodian's `session.ready`, card reports with
 //! the certificate fingerprint, operations and their results, the
@@ -1688,6 +1688,51 @@ fn a_result_that_does_not_answer_its_request_closes_the_session_and_keeps_the_pa
         requester.store().get(pair_id).unwrap().state(),
         PairingState::PairedDisconnected
     );
+}
+
+#[test]
+fn only_a_chosen_document_can_request_a_deferred_certificate() {
+    let mut requester = test_requester();
+    let granted = [ProfileName::CardStatus, ProfileName::DocumentSigning];
+    let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
+    let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+    let proxy = std::thread::spawn(move || {
+        let mut phone = custodian_session(&proxy_pairing, proxy_transport);
+        let mut report = present(CERTIFICATE);
+        report.card = CardPresence::Present(
+            CertificateFingerprint::of_certificate(CERTIFICATE),
+            RappSigningAvailability::OnDemand,
+        );
+        phone.report_card(report);
+        let request = phone.admit();
+        assert_eq!(request.profile, ProfileName::DocumentSigning);
+        phone.answer_read(
+            request.operation_id,
+            &CardOperationResult::Certificate(CERTIFICATE.to_vec()),
+        );
+        assert_eq!(phone.receive_close(), CloseReason::Complete);
+    });
+    let mut session = requester.connect(pair_id, requester_transport).unwrap();
+    assert_eq!(
+        requester.await_card_present(&mut session, DEADLINE),
+        Ok(true)
+    );
+    let read = CardOperation::ReadCertificate {
+        kind: refineid_rapp::CertificateKind::Signature,
+    };
+    assert!(matches!(
+        requester.execute(&mut session, &read, LIFETIME_MS),
+        Ok(OperationOutcome::Rejected(ResultError::CardError))
+    ));
+    assert_eq!(
+        refineid_rapp_core::remote::read_document_certificate_on_session(
+            &mut requester,
+            &mut session
+        ),
+        Ok(CardOperationResult::Certificate(CERTIFICATE.to_vec()))
+    );
+    requester.disconnect(&mut session, CloseReason::Complete);
+    proxy.join().unwrap();
 }
 
 #[test]

@@ -24,7 +24,7 @@ use refineid_doc_sign::service::{
 use refineid_pace::Can;
 use refineid_pcsc::{PcscBackend, PcscError, ReaderBackend as _, ReaderFilter};
 use refineid_pkcs15::ChipSerial;
-use refineid_rapp_core::ids::PairId;
+use refineid_rapp_core::ids::{CertificateFingerprint, PairId};
 
 use crate::card_check::{CardCheckError, CardCheckOptions, CardCheckReport};
 use crate::card_pin::{
@@ -321,6 +321,7 @@ pub struct PhoneSignDocument {
 /// signatures verified, each document's own outcome is at its position.
 pub fn sign_on_phone(
     pair_id: PairId,
+    fingerprint: CertificateFingerprint,
     documents: Vec<PhoneSignDocument>,
     timestamp_authority: &str,
 ) -> Result<Vec<Result<SignReport, SignErrorKind>>, PhoneSignFailure> {
@@ -351,7 +352,7 @@ pub fn sign_on_phone(
             },
         })
         .collect();
-    crate::phone_sign::sign(pair_id, documents)
+    crate::phone_sign::sign_for_card(pair_id, Some(fingerprint), documents)
 }
 
 /// The claimed signing time: now.

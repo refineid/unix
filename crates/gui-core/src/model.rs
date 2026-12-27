@@ -16,7 +16,7 @@ use refineid_cms::identity::{CommonName, holder_line};
 use refineid_doc_sign::document::Format;
 use refineid_pace::{Can, CanError, UnvalidatedCan};
 use refineid_pkcs15::{CertSlot, ChipSerial};
-use refineid_rapp_core::ids::PairId;
+use refineid_rapp_core::ids::{CertificateFingerprint, PairId};
 use refineid_rapp_core::profiles::ProfileName;
 use refineid_rapp_core::remote::PairSummary;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -114,8 +114,13 @@ impl fmt::Debug for GuiCan {
 pub enum CardSource {
     /// A card in a PC/SC reader attached to this computer.
     Local,
-    /// A card served by a paired phone.
-    Phone,
+    /// The pairing and authentication leaf that supplied the displayed identity.
+    Phone {
+        /// The paired device selected in the card list.
+        pair_id: PairId,
+        /// The exact authentication certificate read from that pairing.
+        fingerprint: CertificateFingerprint,
+    },
 }
 
 /// A managed smart card detected on the local host or via a remote RAPP pair.

@@ -14,8 +14,8 @@ use std::time::Duration;
 use refineid_doc_sign::remote::{PhoneDocumentOutcome, PhoneRefusal, PhoneSignOptions};
 use refineid_doc_sign::service::SignErrorKind;
 use refineid_pcsc::ReaderBackend as _;
-use refineid_rapp_core::ids::PairId;
-use refineid_rapp_core::operations::{CardOperation, CardOperationResult};
+use refineid_rapp_core::ids::{CertificateFingerprint, PairId};
+use refineid_rapp_core::operations::{CardOperation, CardOperationResult, CertificateKind};
 pub use refineid_rapp_core::phone_sign::{PhoneLink, PhoneSigner, SigningSource};
 use refineid_rapp_core::phone_sign::{
     choose_source as core_choose_source, refusal_of_admission, refusal_of_outcome, sign_with_link,
@@ -75,6 +75,8 @@ pub struct PairedPhoneLink {
     reader: RemoteReader,
     /// The pairing the session serves.
     pair_id: PairId,
+    /// The authentication leaf displayed before this session opened, if any.
+    displayed: Option<CertificateFingerprint>,
     /// The session, once opened.
     session: Option<RemoteSession>,
 }
@@ -88,9 +90,20 @@ impl PairedPhoneLink {
         Ok(Self {
             reader: RemoteReader::open_local()?,
             pair_id,
+            displayed: None,
             session: None,
         })
     }
+}
+
+fn check_displayed_card(
+    displayed: Option<CertificateFingerprint>,
+    live: Option<CertificateFingerprint>,
+) -> Result<(), RemoteError> {
+    if displayed.is_some() && live != displayed {
+        return Err(RemoteError::CardChanged);
+    }
+    Ok(())
 }
 
 impl PhoneLink for PairedPhoneLink {
@@ -104,7 +117,13 @@ impl PhoneLink for PairedPhoneLink {
                     .open_session(Some(self.pair_id), DISCOVERY_TIMEOUT)?,
             ),
         };
-        self.reader.execute_on(session, operation)
+        check_displayed_card(self.displayed, session.card_fingerprint())?;
+        match operation {
+            CardOperation::ReadCertificate {
+                kind: CertificateKind::Signature,
+            } => self.reader.read_document_certificate(session),
+            _ => self.reader.execute_on(session, operation),
+        }
     }
 
     fn classify_refusal(error: &RemoteError) -> PhoneRefusal {
@@ -208,18 +227,42 @@ pub fn sign(
     pair_id: PairId,
     documents: Vec<PhoneSignOptions>,
 ) -> Result<Vec<PhoneDocumentOutcome>, PhoneSignFailure> {
+    sign_for_card(pair_id, None, documents)
+}
+
+/// A GUI binds the fresh signing session to the identity it showed.
+/// A CLI invocation without a displayed card uses the session's own selection.
+pub(crate) fn sign_for_card(
+    pair_id: PairId,
+    displayed: Option<CertificateFingerprint>,
+    documents: Vec<PhoneSignOptions>,
+) -> Result<Vec<PhoneDocumentOutcome>, PhoneSignFailure> {
     crate::doc_sign_http::install();
-    let link = PairedPhoneLink::open(pair_id).map_err(|error| PhoneSignFailure {
+    let mut link = PairedPhoneLink::open(pair_id).map_err(|error| PhoneSignFailure {
         inner: refineid_rapp_core::phone_sign::PhoneSignFailure {
             kind: SignErrorKind::Phone(refusal_of(&error)),
             cause: Some(Box::new(error)),
         },
     })?;
+    link.displayed = displayed;
     sign_with_link(link, documents).map_err(|inner| PhoneSignFailure { inner })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_session_cannot_substitute_another_card_for_the_displayed_one() {
+        let displayed = Some(CertificateFingerprint::of_certificate(b"first"));
+        let other = Some(CertificateFingerprint::of_certificate(b"second"));
+        assert!(check_displayed_card(displayed, displayed).is_ok());
+        for actual in [other, None] {
+            assert!(matches!(
+                check_displayed_card(displayed, actual),
+                Err(RemoteError::CardChanged)
+            ));
+        }
+    }
+
     use refineid_rapp_core::engine::OperationOutcome;
     use refineid_rapp_core::message::ResultError;
     use refineid_rapp_core::remote::CardRequest;

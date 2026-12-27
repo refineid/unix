@@ -6,7 +6,7 @@
 //!
 //! This is the surface the CLI, the GUI, the TLS client, and the PKCS#11
 //! module use. Pairing browses for custodians in `mode=pairing` and tries
-//! the typed code with each one found, in turn (RAPP v26.12.26 section
+//! the typed code with each one found, in turn (RAPP v26.12.27 section
 //! 4.2, "Trying Each Custodian in Pairing Mode"). A session browses for
 //! custodians in `mode=session`, dials each, and opens with a routing
 //! value that is fresh per dial and keyed by the pairing's static
@@ -26,7 +26,7 @@
 //!
 //! The phone's word on the pairing comes only inside a session: a close
 //! carrying `pairing_revoked` revokes the pairing here at once (RAPP
-//! v26.12.26 section 4.6). Forgetting a pairing here destroys its key and
+//! v26.12.27 section 4.6). Forgetting a pairing here destroys its key and
 //! record immediately; if a session is currently open, it sends a
 //! best-effort `pairing_revoked` close on that session.
 //!
@@ -545,7 +545,29 @@ where
     operation_result(outcome, ended_by(session.end()))
 }
 
-/// Where the user is asked to give the phone its card (RAPP v26.12.26
+/// Ask for the qualified certificate on an open document session.
+/// Only a selected document permits an on-demand card presentation.
+///
+/// # Errors
+/// Returns [`RemoteError`] if the phone has no card or the read fails.
+pub fn read_document_certificate_on_session<Store, Transport>(
+    requester: &mut Requester<Store>,
+    session: &mut Session<Transport>,
+) -> Result<CardOperationResult, RemoteError>
+where
+    Store: PairingStore,
+    Transport: FrameTransport,
+{
+    if session.card_present() != Some(true) {
+        return Err(RemoteError::CardAbsent(CardRequest::of(
+            session.card_status(),
+        )));
+    }
+    let outcome = requester.read_document_certificate(session, lifetime_ms(OPERATION_LIFETIME));
+    operation_result(outcome, ended_by(session.end()))
+}
+
+/// Where the user is asked to give the phone its card (RAPP v26.12.27
 /// section 8.4 item 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardRequest {
@@ -1017,7 +1039,7 @@ impl RemoteReader {
 
     /// Pairs with the phone showing `code`, trying each phone in pairing
     /// mode found until `discovery_timeout` passes with none tried (RAPP
-    /// v26.12.26 section 4.2, "Trying Each Custodian in Pairing Mode").
+    /// v26.12.27 section 4.2, "Trying Each Custodian in Pairing Mode").
     ///
     /// Every profile the offer names is requested and granted; the phone
     /// decides what it grants and the sets must agree.
@@ -1387,6 +1409,23 @@ impl RemoteReader {
                 Attempt::Failed(failure(RemoteError::Session(error)))
             }
         }
+    }
+
+    /// Read the qualified leaf for a chosen document on the signing session.
+    ///
+    /// # Errors
+    /// As [`read_document_certificate_on_session`].
+    pub fn read_document_certificate(
+        &mut self,
+        session: &mut RemoteSession,
+    ) -> Result<CardOperationResult, RemoteError> {
+        let peer = pairing_peer_label(self.requester.store(), session.pair_id());
+        let tier = session.tier();
+        read_document_certificate_on_session(&mut self.requester, &mut session.session).inspect_err(
+            |error| {
+                report_session_error("document certificate read failed", &peer, Some(tier), error);
+            },
+        )
     }
 
     /// Runs one operation on an open session with the default lifetime.
