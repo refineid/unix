@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-client"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-dev-errors"
-version = "26.12.26"
+version = "26.12.27"
 
 [[package]]
 name = "refineid-digest"
@@ -1876,6 +1876,7 @@ dependencies = [
  "refineid-apdu",
  "refineid-auth",
  "refineid-ber",
+ "refineid-card-ops",
  "refineid-cms",
  "refineid-digest",
  "refineid-pace",
@@ -1905,7 +1906,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "refineid-dev-errors",
  "refineid-gui-core",
@@ -1915,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui-core"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "refineid-apdu",
  "refineid-auth",
@@ -1934,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui-fltk"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "fltk",
  "refineid-auth",
@@ -1948,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui-gtk4"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "gtk4",
  "refineid-auth",
@@ -1965,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-lib-tls"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "refineid-doc-sign",
  "rustls",
@@ -2003,7 +2004,6 @@ dependencies = [
  "refineid-apdu",
  "refineid-atr",
  "refineid-pkcs15",
- "zeroize",
 ]
 
 [[package]]
@@ -2053,7 +2053,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp-core"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-unix-pkcs11"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "libc",
  "refineid-cms",
@@ -2132,7 +2132,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-unix-pkcs11-local"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "refineid-pkcs11",
 ]
@@ -3099,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "26.12.26"
+version = "26.12.27"
 dependencies = [
  "proc-macro2",
  "rustc_lexer",

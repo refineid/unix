@@ -322,7 +322,7 @@ impl PinActivateHelpers {
         cmd: &str,
         scheme: ActivationScheme,
     ) -> Result<ActivationInput, ExitCode> {
-        let raw = super::util::pin_env_or_prompt_bytes(
+        let mut raw = super::util::pin_env_or_prompt_bytes(
             cmd,
             ENV_ACTIVATION_PIN,
             super::util::PROMPT_ACTIVATION_PIN,
@@ -333,7 +333,10 @@ impl PinActivateHelpers {
                     eprintln!("{cmd}: activation PIN: {e}");
                     ExitCode::from(ExitStatus::BadInvocation)
                 })?;
-        ActivationInput::new(raw.to_vec()).map_err(|e| {
+        ActivationInput::reconstruct(UnvalidatedSecret::from_owned_bytes(core::mem::take(
+            &mut *raw,
+        )))
+        .map_err(|e| {
             eprintln!("{cmd}: activation PIN: {e}");
             ExitCode::from(ExitStatus::BadInvocation)
         })

@@ -17,8 +17,8 @@ use refineid_auth::verify::VERIFY_INS;
 use refineid_auth::{PIN2_REFERENCE_ESTONIAN, PinReferenceScheme, PinSlot};
 use refineid_card_ops::{CardOpsBackend, CardSessionTransport, PinSequenceTransport};
 use refineid_pcsc::{PcscError, ReaderAccessCap, ReaderBackend, ReaderId, ReaderInfo};
-use refineid_sign::RSA_3072_SIG_BYTES;
 use refineid_sign::commands::{MSE_INS, PSO_INS};
+use refineid_sign::{ECDSA_P384_SIG_BYTES, RSA_3072_SIG_BYTES};
 
 use crate::card_sign::CardReset;
 
@@ -352,6 +352,8 @@ pub(crate) struct SyntheticCard {
     pub(crate) scheme: PinReferenceScheme,
     /// The DER every certificate READ BINARY serves.
     pub(crate) certificate: &'static [u8],
+    /// Length of the synthetic `PSO:CDS` answer in bytes.
+    pub(crate) pso_sig_bytes: usize,
     /// The DER EF.TokenInfo READ BINARY serves.
     pub(crate) token_info: Option<&'static [u8]>,
     /// The currently selected file.
@@ -378,6 +380,7 @@ impl SyntheticCard {
             pin_tries: PinRetries::from_nibble(tries).ok_or("not a counter value")?,
             scheme: PinReferenceScheme::Citizen,
             certificate: CERTIFICATE,
+            pso_sig_bytes: RSA_3072_SIG_BYTES,
             token_info: Some(TOKEN_INFO_A),
             selected_file: SelectedFile::Certificate,
             reject_pin: false,
@@ -399,6 +402,7 @@ impl SyntheticCard {
             pin_tries: PinRetries::from_nibble(tries).ok_or("not a counter value")?,
             scheme: PinReferenceScheme::Estonian,
             certificate: CERTIFICATE,
+            pso_sig_bytes: RSA_3072_SIG_BYTES,
             token_info: Some(TOKEN_INFO_A),
             selected_file: SelectedFile::Certificate,
             reject_pin: false,
@@ -415,6 +419,7 @@ impl SyntheticCard {
             pin_tries: PinRetries::from_nibble(tries).ok_or("not a counter value")?,
             scheme: PinReferenceScheme::Citizen,
             certificate: CERTIFICATE,
+            pso_sig_bytes: RSA_3072_SIG_BYTES,
             token_info: Some(TOKEN_INFO_A),
             selected_file: SelectedFile::Certificate,
             reject_pin: true,
@@ -434,6 +439,7 @@ impl SyntheticCard {
             pin_tries: PinRetries::from_nibble(tries).ok_or("not a counter value")?,
             scheme: PinReferenceScheme::Citizen,
             certificate: ALT_CERTIFICATE,
+            pso_sig_bytes: ECDSA_P384_SIG_BYTES,
             token_info: Some(TOKEN_INFO_B),
             selected_file: SelectedFile::Certificate,
             reject_pin: false,
@@ -442,6 +448,15 @@ impl SyntheticCard {
             credential_or_sign_apdus: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             last_mse_key_ref: std::sync::Arc::new(std::sync::atomic::AtomicU8::new(UNSET_KEY_REF)),
         })
+    }
+
+    /// Configure this card to serve [`ALT_CERTIFICATE`] (P-384) and answer
+    /// `PSO:CDS` with [`ECDSA_P384_SIG_BYTES`] bytes.
+    #[must_use]
+    pub(crate) const fn with_p384_cert(mut self) -> Self {
+        self.certificate = ALT_CERTIFICATE;
+        self.pso_sig_bytes = ECDSA_P384_SIG_BYTES;
+        self
     }
 
     /// Number of credential VERIFY or signing (MSE/PSO) APDUs received.
@@ -541,7 +556,7 @@ impl SyntheticCard {
         if ins == Some(PSO_INS) {
             self.credential_or_sign_apdus
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return respond(vec![ANSWER_FILL; RSA_3072_SIG_BYTES], StatusWord::Success);
+            return respond(vec![ANSWER_FILL; self.pso_sig_bytes], StatusWord::Success);
         }
         if ins == Some(SelectByAidNoFci::INS) {
             let p1 = apdu.get(P1_INDEX).copied();
@@ -738,10 +753,9 @@ impl ReaderBackend for SyntheticBackend {
 impl CardOpsBackend for SyntheticBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        mut card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        let mut card = self.open_exclusive(reader, ReaderAccessCap::PinSequence)?;
         let mut wrapped = PinSequenceTransport::new(&mut card);
         let result = body(&mut wrapped);
         card.reset()?;
@@ -825,10 +839,9 @@ impl ReaderBackend for SwappableBackend {
 impl CardOpsBackend for SwappableBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        mut card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        let mut card = self.open_exclusive(reader, ReaderAccessCap::PinSequence)?;
         let mut wrapped = PinSequenceTransport::new(&mut card);
         let result = body(&mut wrapped);
         card.reset()?;
