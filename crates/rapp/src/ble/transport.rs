@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! RAPP frames over a set-up GATT link (RAPP v26.11.8 sections 5.2 and
+//! RAPP frames over a set-up GATT link (RAPP v26.12.26 sections 5.2 and
 //! 5.3): each frame is one SAR message, sent as Write Requests on the
 //! Channel Characteristic, each awaiting its Write Response, and received
 //! as indications, each confirmed, reassembled within 5 seconds of its

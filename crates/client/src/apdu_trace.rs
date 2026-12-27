@@ -187,10 +187,9 @@ impl ReaderBackend for TracingPcscBackend {
 impl CardOpsBackend for TracingPcscBackend {
     fn run_pin_sequence<R>(
         &self,
-        reader: &ReaderId,
+        card: Self::Transport,
         body: impl FnOnce(&mut PinSequenceTransport<'_, Self::Error>) -> R,
     ) -> Result<R, Self::Error> {
-        let card = PcscBackend.open_exclusive(reader, ReaderAccessCap::PinSequence)?;
         card.pin_sequence(|tx| {
             let mut traced = ApduTraceTransport::new(tx);
             let mut wrapped = PinSequenceTransport::new(&mut traced);

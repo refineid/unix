@@ -846,8 +846,11 @@ where
         WebEidHashFunction::Sha512 => Sha512::of(&signed_payload).as_bytes().to_vec(),
     };
 
+    let card = backend
+        .open_exclusive(&reader, ReaderAccessCap::PinSequence)
+        .map_err(|_| WebEidError::fatal("Could not open smart card session"))?;
     let raw_sig = backend
-        .run_pin_sequence(&reader, |transport| {
+        .run_pin_sequence(card, |transport| {
             verify_card_unchanged(transport, preview, false)?;
             select_key_context(
                 transport,
@@ -928,8 +931,11 @@ where
         .pick_single_reader(None)
         .map_err(|_| WebEidError::fatal("No supported identity card found in a reader"))?;
 
+    let card = backend
+        .open_exclusive(&reader, ReaderAccessCap::PinSequence)
+        .map_err(|_| WebEidError::fatal("Could not open smart card session"))?;
     let raw_sig = backend
-        .run_pin_sequence(&reader, |transport| {
+        .run_pin_sequence(card, |transport| {
             verify_card_unchanged(transport, preview, true)?;
             if let Some(aid) = preview.discovered_aid.as_ref()
                 && aid.as_bytes() != PKCS15_AID

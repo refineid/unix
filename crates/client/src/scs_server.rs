@@ -349,15 +349,44 @@ fn server_config(
 mod tests {
     use super::{ConnectionLimiter, run_listener, run_listener_with_limiter, server_config};
     use crate::test_util::{TestResult, check_true};
-    use refineid_scs::{BackendFailure, KeyAlgorithm, SignPurpose, SignRequest, SigningBackend};
+    use refineid_cms::signed_data::HashAlgorithm;
+    use refineid_cms::testkit::{self, CertificateSpec, TestKey};
+    use refineid_cms::x509::{OwnedCert, UnvalidatedSignature};
+    use refineid_scs::{
+        BackendFailure, HashAlg, SignPurpose, SignRequest, SigningBackend, VerifiedReply,
+    };
     use std::io::{Read as _, Write as _};
     use std::net::TcpListener;
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// A canned signing backend answering a fixed signature.
+    /// A canned signing backend signing with a deterministic synthetic RSA-2048 key.
     struct ScriptedBackend {
-        signature: Vec<u8>,
+        chain: Vec<OwnedCert>,
+        key: TestKey,
+    }
+
+    impl ScriptedBackend {
+        fn rsa_2048() -> Result<Self, Box<dyn core::error::Error>> {
+            const SIGNER_SERIAL: u8 = 1;
+            const FIRST_DAY: u8 = 1;
+            const LAST_DAY: u8 = 20;
+            let key = TestKey::rsa_2048();
+            let spec = CertificateSpec {
+                serial: SIGNER_SERIAL,
+                subject: "scs-server-test",
+                issuer: "scs-server-test",
+                not_before: testkit::day(FIRST_DAY),
+                not_after: testkit::day(LAST_DAY),
+                extensions: Vec::new(),
+            };
+            let cert = OwnedCert::from_der(&testkit::certificate(&spec, &key, &key))
+                .map_err(|e| format!("synthetic cert: {e}"))?;
+            Ok(Self {
+                chain: vec![cert],
+                key,
+            })
+        }
     }
 
     /// A verifier pinning the exact server certificate and checking
@@ -436,16 +465,26 @@ mod tests {
     }
 
     impl SigningBackend for ScriptedBackend {
-        fn certificate_chain(&self, _purpose: SignPurpose) -> Vec<Vec<u8>> {
-            vec![b"leaf".to_vec()]
+        fn certificate_chain(&self, _purpose: SignPurpose) -> Vec<OwnedCert> {
+            self.chain.clone()
         }
 
-        fn key_algorithm(&self, _purpose: SignPurpose) -> KeyAlgorithm {
-            KeyAlgorithm::Rsa
-        }
-
-        fn sign(&self, _request: SignRequest) -> Result<Vec<u8>, BackendFailure> {
-            Ok(self.signature.clone())
+        fn sign<'a>(
+            &self,
+            request: &'a SignRequest<'a>,
+        ) -> Result<VerifiedReply<'a>, BackendFailure> {
+            let hash = match request.hash() {
+                HashAlg::Sha256 => HashAlgorithm::Sha256,
+                HashAlg::Sha384 => HashAlgorithm::Sha384,
+                HashAlg::Sha512 => HashAlgorithm::Sha512,
+                HashAlg::Sha1 => {
+                    return Err(BackendFailure::SigningUnavailable(
+                        "unsupported hash".to_owned(),
+                    ));
+                }
+            };
+            let signature = self.key.sign_raw_with(hash, request.message().as_bytes());
+            request.verify(UnvalidatedSignature::new(&signature))
         }
     }
 
@@ -455,9 +494,7 @@ mod tests {
         let directory = crate::test_util::TempDir::new("scs-server")?;
         let obtained = crate::scs_identity::obtain_in(directory.path())?;
         let config = server_config(&obtained.identity)?;
-        let backend = ScriptedBackend {
-            signature: b"signature".to_vec(),
-        };
+        let backend = ScriptedBackend::rsa_2048()?;
         let manager = refineid_scs::TransactionManager::new();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
@@ -526,9 +563,7 @@ mod tests {
         let directory = crate::test_util::TempDir::new("scs-server-concurrent")?;
         let obtained = crate::scs_identity::obtain_in(directory.path())?;
         let config = server_config(&obtained.identity)?;
-        let backend = ScriptedBackend {
-            signature: b"signature".to_vec(),
-        };
+        let backend = ScriptedBackend::rsa_2048()?;
         let manager = refineid_scs::TransactionManager::new();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;
@@ -601,9 +636,7 @@ mod tests {
         let directory = crate::test_util::TempDir::new("scs-server-cap")?;
         let obtained = crate::scs_identity::obtain_in(directory.path())?;
         let config = server_config(&obtained.identity)?;
-        let backend = ScriptedBackend {
-            signature: b"signature".to_vec(),
-        };
+        let backend = ScriptedBackend::rsa_2048()?;
         let manager = refineid_scs::TransactionManager::new();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let address = listener.local_addr()?;

@@ -6,7 +6,7 @@
 //!
 //! The custodian here is test scaffolding, not a product: the real
 //! custodians are the holder's phones. It speaks the exact wire of RAPP
-//! v26.11.8 so the requester is exercised end to end - code pairing
+//! v26.12.26 so the requester is exercised end to end - code pairing
 //! through `CPace` KC2 and `Noise_XXpsk3` with grant agreement, `Noise_KK`
 //! sessions opened by the custodian's `session.ready`, card reports with
 //! the certificate fingerprint, operations and their results, the
@@ -35,10 +35,10 @@ use refineid_rapp::{
     OperationResultMessage, PAIRING_BUSY_RETRY_AFTER_MIN_MS, PAIRING_CANDIDATES_MAX, PairId,
     PairRecord, PairingBusy, PairingCode, PairingHandshake, PairingOffer, PairingState,
     PingChallenge, ProfileName, ProgressEvent, ProtocolErrorMessage, ProxyDispatch, ProxyFailure,
-    ProxyOperationEngine, QUIT_WITHDRAWAL_BOUND_MS, RecordStoreError, RequesterSessionEnd,
-    ResultError, RuntimePoll, RuntimeReceive, SESSION_READY_NONCE_SIZE, SessionHandshake,
-    SignatureAlgorithm, TransportProfile, TypedMessage, UserApproval, generate_pair_key_material,
-    standard_pairing_context_v2,
+    ProxyOperationEngine, QUIT_WITHDRAWAL_BOUND_MS, RappSigningAvailability, RecordStoreError,
+    RequesterSessionEnd, ResultError, RuntimePoll, RuntimeReceive, SESSION_READY_NONCE_SIZE,
+    SessionHandshake, SignatureAlgorithm, TransportProfile, TypedMessage, UserApproval,
+    generate_pair_key_material, standard_pairing_context_v2,
 };
 use refineid_rapp_core::engine::{
     AdmissionError, OpenedConnection, OperationOutcome, PairingCandidateSource, PairingConnection,
@@ -258,7 +258,10 @@ fn authentication_operation() -> CardOperation {
 /// `certificate` over NFC, with no card reader attached.
 fn present(certificate: &[u8]) -> CardStatusMessage {
     CardStatusMessage {
-        card: CardPresence::Present(CertificateFingerprint::of_certificate(certificate)),
+        card: CardPresence::Present(
+            CertificateFingerprint::of_certificate(certificate),
+            RappSigningAvailability::Available,
+        ),
         reader: CardReader::Absent,
     }
 }

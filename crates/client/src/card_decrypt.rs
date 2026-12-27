@@ -272,7 +272,8 @@ where
     let raw_pin = options.pin.obtain().map_err(DecryptAuthError::PinEntry)?;
     let pin1 = Pin1::reconstruct(raw_pin).map_err(DecryptAuthError::PinPolicy)?;
 
-    let plaintext = backend.run_pin_sequence(&reader_id, |transport| {
+    let card = backend.open_exclusive(&reader_id, ReaderAccessCap::PinSequence)?;
+    let plaintext = backend.run_pin_sequence(card, |transport| {
         let numbering = pin1_gate(transport)?;
         if token_serial(transport)? != bound {
             return Err(DecryptAuthError::CardChanged);
