@@ -329,7 +329,7 @@ pub enum IdentityLine {
     /// settled.
     CardNotReady,
     /// Remote use on, no card here and no phone card shown: the line is
-    /// the pairing prompt, exactly as with no phone paired (RAPP v26.12.26
+    /// the pairing prompt, exactly as with no phone paired (RAPP v26.12.27
     /// section 4.7).
     PairPhone,
     /// The phone, by name, said it forgot this computer.
@@ -374,7 +374,7 @@ impl IdentityLine {
             return Self::PhoneReaderEmpty;
         }
         match selected {
-            Some(card) if card.source == CardSource::Phone => {
+            Some(card) if matches!(card.source, CardSource::Phone { .. }) => {
                 Self::PhoneHolder(card.display_name())
             }
             _ => Self::PairPhone,
@@ -986,7 +986,12 @@ mod tests {
         assert_eq!(IdentityLine::derive(&state), IdentityLine::PairPhone);
         assert_eq!(WindowContent::derive(&state), WindowContent::PairingPrompt);
 
-        state.cards = vec![card(CardSource::Phone)];
+        state.cards = vec![card(CardSource::Phone {
+            pair_id: phone().pair_id,
+            fingerprint: refineid_rapp_core::ids::CertificateFingerprint::of_certificate(
+                b"displayed",
+            ),
+        })];
         state.selected_card = Some(0);
         // A pairing without the signing grant asks for no PIN 2 here either.
         assert!(!asks_pin2_here(&state));
@@ -1259,7 +1264,12 @@ mod tests {
     #[test]
     fn a_phone_card_has_no_pin_codes() {
         let mut state = UiState {
-            cards: vec![card(CardSource::Phone)],
+            cards: vec![card(CardSource::Phone {
+                pair_id: phone().pair_id,
+                fingerprint: refineid_rapp_core::ids::CertificateFingerprint::of_certificate(
+                    b"displayed",
+                ),
+            })],
             selected_card: Some(0),
             pin1_status: Some(PinStatus::Remaining(retries(1))),
             ..UiState::default()

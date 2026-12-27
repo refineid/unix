@@ -26,7 +26,7 @@ use refineid_pkcs15::{CertSlot, ChipSerial, TokenInfo, render_chip_serial};
 use refineid_rapp::RequesterSessionEnd;
 use refineid_rapp_core::engine::{OperationOutcome, PairingSearchError};
 use refineid_rapp_core::file_store::FilePairingStore;
-use refineid_rapp_core::ids::PairId;
+use refineid_rapp_core::ids::{CertificateFingerprint, PairId};
 use refineid_rapp_core::offer::{format_pairing_code, normalize_pairing_code};
 use refineid_rapp_core::remote::{CardRequest, PHONE_DISCOVERY_TIMEOUT, RemoteError, RemoteReader};
 use refineid_rapp_core::remote_use;
@@ -87,7 +87,7 @@ const CARD_SETTLE_RETRIES: u32 = 5;
 const CARD_SETTLE_FIRST_RETRY: Duration = Duration::from_millis(400);
 
 /// How long the paired phone's certificate stays in memory after the
-/// last look that saw the phone (RAPP v26.12.26 section 8.4 item 3).
+/// last look that saw the phone (RAPP v26.12.27 section 8.4 item 3).
 const PHONE_CERTIFICATE_GRACE: Duration =
     Duration::from_millis(refineid_rapp::IDENTITY_OFFER_GRACE_MS);
 
@@ -196,10 +196,10 @@ impl RefineIdController {
 
     /// The phone's line in the card list: its name and the certificate
     /// held for it, while a phone is paired and its certificate held.
-    fn phone_card_source(&self) -> Option<(String, Vec<u8>)> {
+    fn phone_card_source(&self) -> Option<(PairId, String, Vec<u8>)> {
         let phone = self.state().phone?;
         let der = self.held_phone_certificate(phone.pair_id)?;
-        Some((phone.name, der))
+        Some((phone.pair_id, phone.name, der))
     }
 
     /// Read the current UI state snapshot.
@@ -265,7 +265,7 @@ impl RefineIdController {
     /// Keeps the paired phone's line true while the GUI holds no session:
     /// while remote use is on, at each round it looks for the paired
     /// phone's record, reads the authentication certificate into memory
-    /// when none is held and the phone appears (RAPP v26.12.26 section
+    /// when none is held and the phone appears (RAPP v26.12.27 section
     /// 8.3), keeps it while looks see the phone and drops it
     /// [`PHONE_CERTIFICATE_GRACE`] after the last, and re-reads the pairing
     /// record, which another program on this computer may have rewritten.
@@ -1185,9 +1185,15 @@ impl RefineIdController {
 
         // The phone's card is listed only while no reader here holds a
         // card, so a phone card in use means the phone signs.
-        if source == CardSource::Phone {
-            if let Some(pair_id) = phone {
-                self.sign_on_phone(pair_id, documents, format);
+        if let CardSource::Phone {
+            pair_id,
+            fingerprint,
+        } = source
+        {
+            if phone == Some(pair_id) {
+                self.sign_on_phone(pair_id, fingerprint, documents, format);
+            } else {
+                self.update_state(|s| s.status_message = "The selected phone changed.".into());
             }
             return;
         }
@@ -1331,6 +1337,7 @@ impl RefineIdController {
     fn sign_on_phone(
         self: &Arc<Self>,
         pair_id: PairId,
+        fingerprint: CertificateFingerprint,
         documents: Vec<PathBuf>,
         format: SignFormat,
     ) {
@@ -1365,6 +1372,7 @@ impl RefineIdController {
                 .collect();
             let outcome = refineid_client::card_manager::sign_on_phone(
                 pair_id,
+                fingerprint,
                 requests,
                 DEFAULT_TIMESTAMP_AUTHORITY,
             );
@@ -1395,7 +1403,7 @@ impl RefineIdController {
         });
     }
 
-    /// Pairs with the phone showing `code` (RAPP v26.12.26: the phone shows
+    /// Pairs with the phone showing `code` (RAPP v26.12.27: the phone shows
     /// the code and this workstation types it). One ceremony runs at a time.
     fn start_pairing(self: &Arc<Self>, code: &str) {
         if self.state().pairing.is_some() {
@@ -1473,7 +1481,7 @@ const PHONE_WATCH_INTERVAL: Duration = Duration::from_secs(10);
 /// Whether `card` matches `expected_serial` (if supplied) as a local card.
 fn matches_expected_local_serial(card: &ManagedCard, expected_serial: Option<&ChipSerial>) -> bool {
     match card.source {
-        CardSource::Phone => expected_serial.is_none(),
+        CardSource::Phone { .. } => expected_serial.is_none(),
         CardSource::Local => {
             let Some(expected) = expected_serial else {
                 return false;
@@ -1494,6 +1502,9 @@ fn matches_expected_local_serial(card: &ManagedCard, expected_serial: Option<&Ch
 /// phone: none has authenticated itself before a code is accepted.
 fn pairing_failure_line(error: &RemoteError) -> String {
     match error {
+        RemoteError::Pairing(PairingSearchError::VersionMismatch) => {
+            "Update RefineID on both devices.".into()
+        }
         RemoteError::Pairing(PairingSearchError::NotAccepted) => {
             "The pairing code was not accepted".into()
         }
@@ -1507,13 +1518,16 @@ fn pairing_failure_line(error: &RemoteError) -> String {
 /// The status line after a pairing: nothing when the card was read, when
 /// the identity line says what stands in the way (no card at the phone,
 /// the phone forgot this computer), or when the phone stopped serving,
-/// which is never shown (RAPP v26.12.26 section 4.7); otherwise the
+/// which is never shown (RAPP v26.12.27 section 4.7); otherwise the
 /// failure.
 fn pairing_outcome_line(phone: &str, read_error: Option<&RemoteError>) -> String {
     match read_error {
         None
         | Some(RemoteError::CardAbsent(_) | RemoteError::RevokedByPhone | RemoteError::Withdrawn) => {
             String::new()
+        }
+        Some(error) if error.session_end() == Some(RequesterSessionEnd::Violation) => {
+            "Check for RefineID updates on both devices.".into()
         }
         Some(RemoteError::Outcome(outcome))
             if matches!(**outcome, OperationOutcome::Cancelled(_)) =>
@@ -1621,7 +1635,7 @@ fn card_key(card: &CardCheckReport) -> String {
 
 fn deduplicate_cards(
     reports: Vec<CardCheckReport>,
-    phone: Option<(String, Vec<u8>)>,
+    phone: Option<(PairId, String, Vec<u8>)>,
 ) -> Vec<ManagedCard> {
     let mut cards = Vec::new();
     for report in reports {
@@ -1650,13 +1664,13 @@ fn deduplicate_cards(
     // when no local physical card is present. An attached card reader
     // with an inserted card overrides RAPP.
     if cards.is_empty()
-        && let Some((phone_name, der)) = phone
+        && let Some((pair_id, phone_name, der)) = phone
         && let Ok(owned_cert) = OwnedCert::from_der(&der)
     {
         let view = owned_cert.view();
         let subject_cn = view.subject.common_name();
         let identity = identity_from_certificate(&view);
-        cards.push(phone_card(&phone_name, subject_cn, identity));
+        cards.push(phone_card(pair_id, &der, &phone_name, subject_cn, identity));
     }
 
     cards
@@ -1667,6 +1681,8 @@ fn deduplicate_cards(
 /// from the card itself. No PIN was probed, so every PIN field is
 /// `None`.
 fn phone_card(
+    pair_id: PairId,
+    der: &[u8],
     dev_name: &str,
     subject_cn: Option<CommonName>,
     identity: CredentialIdentity,
@@ -1691,7 +1707,10 @@ fn phone_card(
         emrtd_error: None,
     };
     ManagedCard {
-        source: CardSource::Phone,
+        source: CardSource::Phone {
+            pair_id,
+            fingerprint: CertificateFingerprint::of_certificate(der),
+        },
         subject_cn,
         report,
         activation_context: None,
@@ -1721,6 +1740,9 @@ mod tests {
     use refineid_card_ops::{ActivatePreflightOutcome, ActivationTarget, PinActivation};
     use refineid_rapp_core::message::ResultError;
     use zeroize::Zeroizing;
+
+    const DISPLAYED_PAIR: PairId = PairId::from_array(*b"synthetic-pair-1");
+    const DISPLAYED_LEAF: &[u8] = b"synthetic authentication certificate";
 
     /// A synthetic signature timestamp generation time,
     /// 2001-09-09T01:46:40Z.
@@ -1838,6 +1860,10 @@ mod tests {
     #[test]
     fn a_failed_pairing_names_no_phone() {
         assert_eq!(
+            pairing_failure_line(&RemoteError::Pairing(PairingSearchError::VersionMismatch)),
+            "Update RefineID on both devices."
+        );
+        assert_eq!(
             pairing_failure_line(&RemoteError::Pairing(PairingSearchError::NotAccepted)),
             "The pairing code was not accepted"
         );
@@ -1891,6 +1917,7 @@ mod tests {
         // When a physical card is present, the phone is never added, even
         // with its certificate held.
         let held = Some((
+            DISPLAYED_PAIR,
             "custodian-1".to_owned(),
             b"synthetic authentication certificate".to_vec(),
         ));
@@ -1906,8 +1933,20 @@ mod tests {
 
     #[test]
     fn a_phone_card_claims_no_pin_state_and_offers_no_pin_action() {
-        let card = phone_card("custodian-1", None, CredentialIdentity::new());
-        assert_eq!(card.source, CardSource::Phone);
+        let card = phone_card(
+            DISPLAYED_PAIR,
+            DISPLAYED_LEAF,
+            "custodian-1",
+            None,
+            CredentialIdentity::new(),
+        );
+        assert_eq!(
+            card.source,
+            CardSource::Phone {
+                pair_id: DISPLAYED_PAIR,
+                fingerprint: CertificateFingerprint::of_certificate(DISPLAYED_LEAF),
+            }
+        );
         assert_eq!(card.report.pin1, None);
         assert_eq!(card.report.pin2, None);
         assert_eq!(card.report.pin1_changed, None);
@@ -1942,6 +1981,8 @@ mod tests {
         });
         let before = changes.load(Ordering::SeqCst);
         controller.replace_cards(vec![phone_card(
+            DISPLAYED_PAIR,
+            DISPLAYED_LEAF,
             "custodian-1",
             None,
             CredentialIdentity::new(),
@@ -1988,7 +2029,6 @@ mod tests {
 
     #[test]
     fn the_phone_card_signs_when_the_pairing_grants_signing() {
-        use refineid_rapp_core::ids::PairId;
         for signs_documents in [true, false] {
             let controller = RefineIdController::new(|_| {});
             controller.update_state(|state| {
@@ -2000,6 +2040,8 @@ mod tests {
                 });
             });
             controller.replace_cards(vec![phone_card(
+                DISPLAYED_PAIR,
+                DISPLAYED_LEAF,
                 "custodian-1",
                 None,
                 CredentialIdentity::new(),
