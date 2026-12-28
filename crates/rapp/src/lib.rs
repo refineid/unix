@@ -3,7 +3,7 @@
 
 //! Remote Authorization Proxy Protocol (RAPP) requester Unix adapters.
 //!
-//! All OS-neutral RAPP v26.12.27 requester protocol logic, framing, mDNS/DNS-SD
+//! All OS-neutral RAPP v26.12.28 requester protocol logic, framing, mDNS/DNS-SD
 //! stream discovery, signing bridge, and pairing codec live in
 //! `refineid-rapp-requester` and are re-exported here alongside the Unix
 //! workstation adapters: owner-only file pairing storage ([`file_store`]),

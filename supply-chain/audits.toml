@@ -13,6 +13,12 @@ criteria = "safe-to-deploy"
 delta = "0.9.2 -> 0.10.1"
 notes = "Pure safe Rust migration to cipher 0.5 and edition 2024; adds SetIvState and removes std feature and Clone impl. No unsafe code."
 
+[[audits.field-offset]]
+who = "Codex"
+criteria = "safe-to-deploy"
+delta = "0.3.6 -> 0.3.8"
+notes = "Reviewed the published crate delta for the GTK dependency. Removes the build script and rustc_version, makes both types invariant, uses pointer arithmetic that preserves provenance, and checks alignment before creating field references. No new dependencies or external access. All 12 unit tests and 7 doctests passed."
+
 [[audits.ghash]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
