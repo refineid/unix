@@ -2457,7 +2457,7 @@ mod tests {
         fmt_check_outcome, now_date_time, run_chain_check, verify_crl,
     };
     use crate::test_util::{TestResult, check, check_true};
-    use crate::trusted_lists::{AnchorSource, FinnishListGap, RunAnchors};
+    use crate::trusted_lists::{AnchorSource, FinnishListGap, Refresh, RunAnchors};
     use alloc::fmt;
     use refineid_apdu::status_word::PinRetries;
     use refineid_auth::{
@@ -2468,7 +2468,7 @@ mod tests {
     use refineid_digest::HashAlg;
     use refineid_doc_sign::crl::OwnedCrl;
     use refineid_doc_sign::revocation::{InapplicableReason, RevocationStatus};
-    use refineid_doc_sign::verification::trusted_list::{ListFailure, TrustedListError};
+    use refineid_doc_sign::verification::trusted_list::{ListFailure, cache::run_anchors};
     use refineid_doc_sign::verification::{AnchorRole, GrantedPeriod, TrustAnchor, TrustAnchors};
     use refineid_emrtd::{AaOutcome, CaOutcome, MrzDate};
     use refineid_pkcs15::{CertSlot, UnvalidatedCertificate};
@@ -2697,31 +2697,32 @@ mod tests {
                 .map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, String>>()?;
-        Ok(RunAnchors {
-            anchors: TrustAnchors::new(anchors),
-            source: AnchorSource::Lists {
-                fetched_at: fixture_now()?,
-                stale: false,
-            },
-            finnish_gap: None,
-        })
+        let mut run = unlisted()?;
+        run.anchors = TrustAnchors::new(anchors);
+        run.source = AnchorSource::Lists {
+            fetched_at: fixture_now()?,
+            stale: false,
+        };
+        Ok(run)
     }
 
     /// Lists at hand without the Finnish one, which did not arrive.
     fn listed_without_finnish(ders: &[&[u8]]) -> Result<RunAnchors, String> {
-        Ok(RunAnchors {
-            finnish_gap: Some(FinnishListGap::Failed(ListFailure::NotFetched)),
-            ..listed(ders)?
-        })
+        let mut run = listed(ders)?;
+        run.finnish_gap = Some(FinnishListGap::Failed(ListFailure::NotFetched));
+        Ok(run)
     }
 
     /// No list at hand: nothing anchors anything.
-    fn unlisted() -> RunAnchors {
-        RunAnchors {
-            anchors: TrustAnchors::default(),
-            source: AnchorSource::Unavailable(TrustedListError::NotFetched),
-            finnish_gap: None,
-        }
+    fn unlisted() -> Result<RunAnchors, String> {
+        Ok(run_anchors(
+            None,
+            fixture_now()?,
+            Refresh::CacheOnly,
+            &[],
+            |_| None,
+            &mut |_| {},
+        ))
     }
 
     /// A `VerifyContext` over the given on-card certificates and
@@ -2829,7 +2830,7 @@ mod tests {
     #[test]
     fn no_list_and_no_intermediate_blames_the_lists() -> TestResult {
         let leaf_owned = parse(DVV_ROOT_RSA_DER)?;
-        let anchors = unlisted();
+        let anchors = unlisted()?;
         let ctx = ctx(None, None, &anchors)?;
         let outcome = run_chain_check(&leaf_owned.view(), &AiaIssuerCertStatus::Unavailable, &ctx);
         if let SignatureCheck::Skipped(why) = &outcome {
@@ -2902,7 +2903,7 @@ mod tests {
         let un = un_root_der()?;
         let leaf_owned = parse(&un)?;
         let root_owned = parse(DVV_ROOT_RSA_DER)?;
-        let anchors = unlisted();
+        let anchors = unlisted()?;
         let ctx = ctx(Some(&root_owned), None, &anchors)?;
         let outcome = run_chain_check(&leaf_owned.view(), &fetched(&un)?, &ctx);
         if let SignatureCheck::Skipped(why) = &outcome {

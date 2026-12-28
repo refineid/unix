@@ -6,7 +6,7 @@
 //!
 //! The custodian here is test scaffolding, not a product: the real
 //! custodians are the holder's phones. It speaks the exact wire of RAPP
-//! v26.12.27 so the requester is exercised end to end - code pairing
+//! v26.12.28 so the requester is exercised end to end - code pairing
 //! through `CPace` KC2 and `Noise_XXpsk3` with grant agreement, `Noise_KK`
 //! sessions opened by the custodian's `session.ready`, card reports with
 //! the certificate fingerprint, operations and their results, the
@@ -258,6 +258,7 @@ fn authentication_operation() -> CardOperation {
 /// `certificate` over NFC, with no card reader attached.
 fn present(certificate: &[u8]) -> CardStatusMessage {
     CardStatusMessage {
+        travel: false,
         card: CardPresence::Present(
             CertificateFingerprint::of_certificate(certificate),
             RappSigningAvailability::Available,
@@ -270,6 +271,7 @@ fn present(certificate: &[u8]) -> CardStatusMessage {
 /// reader stands.
 const fn absent(reader: CardReader) -> CardStatusMessage {
     CardStatusMessage {
+        travel: false,
         card: CardPresence::Absent,
         reader,
     }
@@ -403,7 +405,11 @@ impl<T: FrameTransport> Custodian<T> {
 
     fn report_card(&mut self, status: CardStatusMessage) {
         if self.first_close.is_none() {
-            self.send(&ProxyOperationEngine::report_card_status(status));
+            let (report, rejection) = self.operations.report_card_status(status);
+            self.send(&report);
+            if let Some(result) = rejection {
+                self.send(&TypedMessage::OperationResult(result));
+            }
         }
     }
 
@@ -768,6 +774,62 @@ fn a_session_reports_which_card_the_phone_serves() {
     requester.service(&mut session, SERVICE_WAIT).unwrap();
     assert_eq!(session.card_status(), Some(present(OTHER_CERTIFICATE)));
     requester.disconnect(&mut session, CloseReason::Normal);
+    proxy.join().unwrap();
+}
+
+#[test]
+fn scanner_withdrawal_ends_a_standalone_read_without_offering_a_card() {
+    use refineid_rapp::TravelRequest;
+
+    let mut requester = test_requester();
+    let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
+    let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+    let scan = TravelRequest::reconstruct(TravelRequest::PORTRAIT, None).unwrap();
+    let proxy = std::thread::spawn(move || {
+        let mut phone = custodian_session(&record, there);
+        let mut scanner = absent(CardReader::Absent);
+        scanner.travel = true;
+        phone.report_card(scanner);
+        assert_eq!(
+            phone.admit().operation,
+            CardOperation::ReadTravelDocument(scan)
+        );
+        phone.report_card(absent(CardReader::Absent));
+        phone.receive_close();
+    });
+    let mut session = requester.connect(pair_id, here).unwrap();
+    assert_eq!(
+        requester.await_card_report(&mut session, DEADLINE),
+        Ok(true)
+    );
+    assert_eq!(session.card_present(), Some(false));
+    assert!(session.can_read_travel(scan));
+    let mut run = |operation| {
+        execute_on_session(
+            &mut requester,
+            &mut session,
+            &operation,
+            Duration::from_millis(LIFETIME_MS),
+        )
+    };
+    let bound = TravelRequest::reconstruct(
+        TravelRequest::PORTRAIT,
+        Some(CertificateFingerprint::of_certificate(CERTIFICATE)),
+    )
+    .unwrap();
+    assert_eq!(
+        run(CardOperation::ReadTravelDocument(bound)),
+        Err(RemoteError::CardAbsent(CardRequest::ToPhone))
+    );
+    assert_eq!(
+        run(CardOperation::ReadTravelDocument(scan)),
+        Err(RemoteError::Outcome(Box::new(OperationOutcome::Rejected(
+            ResultError::UnsupportedParameter
+        ))))
+    );
+    assert!(!session.can_read_travel(scan));
+    assert_eq!(session.card_present(), Some(false));
+    requester.disconnect(&mut session, CloseReason::Complete);
     proxy.join().unwrap();
 }
 

@@ -6,7 +6,7 @@
 //!
 //! This is the surface the CLI, the GUI, the TLS client, and the PKCS#11
 //! module use. Pairing browses for custodians in `mode=pairing` and tries
-//! the typed code with each one found, in turn (RAPP v26.12.27 section
+//! the typed code with each one found, in turn (RAPP v26.12.28 section
 //! 4.2, "Trying Each Custodian in Pairing Mode"). A session browses for
 //! custodians in `mode=session`, dials each, and opens with a routing
 //! value that is fresh per dial and keyed by the pairing's static
@@ -26,7 +26,7 @@
 //!
 //! The phone's word on the pairing comes only inside a session: a close
 //! carrying `pairing_revoked` revokes the pairing here at once (RAPP
-//! v26.12.27 section 4.6). Forgetting a pairing here destroys its key and
+//! v26.12.28 section 4.6). Forgetting a pairing here destroys its key and
 //! record immediately; if a session is currently open, it sends a
 //! best-effort `pairing_revoked` close on that session.
 //!
@@ -55,7 +55,9 @@ use crate::engine::{
 use crate::file_store::FilePairingStore;
 use crate::ids::{CertificateFingerprint, PairId};
 use crate::message::{CardPresence, CardReader, CardStatusMessage, CloseReason};
-use crate::operations::{CardOperation, CardOperationResult, CertificateKind};
+use crate::operations::{
+    CardOperation, CardOperationResult, CertificateKind, ProgressEvent, TravelRequest,
+};
 use crate::session_lock::{LockError, SessionLock, ceremony_lock_path, session_lock_path};
 use crate::store::{PairingRecord, PairingStore, StoreError};
 use crate::stream::{
@@ -336,6 +338,17 @@ enum CardWait {
     Report,
 }
 
+impl CardWait {
+    /// Only a standalone scan can start without a reported login card.
+    /// The requester checks the scanner offer and grant on the live session.
+    const fn for_operation(operation: &CardOperation) -> Self {
+        match operation {
+            CardOperation::ReadTravelDocument(scan) if scan.fingerprint().is_none() => Self::Report,
+            _ => Self::Present,
+        }
+    }
+}
+
 /// The keys one stored pairing uses to find and reach its custodian.
 struct PairingKeys {
     discovery: DiscoveryKey,
@@ -524,8 +537,8 @@ fn session_error(error: SessionError) -> RemoteError {
 /// 2); the runner behind [`RemoteReader::execute_on_with_lifetime`].
 ///
 /// # Errors
-/// [`RemoteError`] when the phone reports no card, the operation cannot
-/// be admitted, or it ends without a result.
+/// [`RemoteError`] when the phone reports no required card, the operation
+/// cannot be admitted, or it ends without a result.
 pub fn execute_on_session<Store, Transport>(
     requester: &mut Requester<Store>,
     session: &mut Session<Transport>,
@@ -536,7 +549,9 @@ where
     Store: PairingStore,
     Transport: FrameTransport,
 {
-    if session.card_present() != Some(true) {
+    if CardWait::for_operation(operation) == CardWait::Present
+        && session.card_present() != Some(true)
+    {
         return Err(RemoteError::CardAbsent(CardRequest::of(
             session.card_status(),
         )));
@@ -567,7 +582,7 @@ where
     operation_result(outcome, ended_by(session.end()))
 }
 
-/// Where the user is asked to give the phone its card (RAPP v26.12.27
+/// Where the user is asked to give the phone its card (RAPP v26.12.28
 /// section 8.4 item 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardRequest {
@@ -587,6 +602,7 @@ impl CardRequest {
             Some(CardStatusMessage {
                 card: CardPresence::Absent,
                 reader: CardReader::Attached,
+                ..
             }) => Self::InPhoneReader,
             _ => Self::ToPhone,
         }
@@ -741,8 +757,8 @@ pub struct RemoteReader {
     browse: fn(Duration, &[Ipv4Addr], Option<&Withdrawal>) -> Vec<StreamService>,
 }
 
-/// One open session to a phone that reported a card it can serve; the
-/// pairing's lock is held with it.
+/// One open session to a phone that reported its card and scanner status.
+/// The pairing's lock is held with it.
 #[derive(Debug)]
 pub struct RemoteSession {
     session: Session<PhoneTransport>,
@@ -768,6 +784,13 @@ impl RemoteSession {
     #[must_use]
     pub fn card_present(&self) -> bool {
         self.session.card_present() == Some(true)
+    }
+
+    /// Whether this selection is available on the live session (§9.4).
+    /// A standalone scan needs the scanner offer but no login card.
+    #[must_use]
+    pub fn can_read_travel(&self, scan: TravelRequest) -> bool {
+        self.session.can_read_travel(scan)
     }
 
     /// The fingerprint of the authentication certificate of the card the
@@ -1039,7 +1062,7 @@ impl RemoteReader {
 
     /// Pairs with the phone showing `code`, trying each phone in pairing
     /// mode found until `discovery_timeout` passes with none tried (RAPP
-    /// v26.12.27 section 4.2, "Trying Each Custodian in Pairing Mode").
+    /// v26.12.28 section 4.2, "Trying Each Custodian in Pairing Mode").
     ///
     /// Every profile the offer names is requested and granted; the phone
     /// decides what it grants and the sets must agree.
@@ -1428,6 +1451,27 @@ impl RemoteReader {
         )
     }
 
+    /// Request the selected fields after checking [`RemoteSession::can_read_travel`].
+    /// Use [`Self::dial_session`] for standalone scans. Return false on any
+    /// poll or progress event to cancel and disconnect (§9.4).
+    ///
+    /// # Errors
+    /// [`RemoteError`] on failed admission, rejection, cancellation or loss.
+    pub fn read_travel_document(
+        &mut self,
+        session: &mut RemoteSession,
+        scan: TravelRequest,
+        keep_reading: impl FnMut(Option<ProgressEvent>) -> bool,
+    ) -> Result<CardOperationResult, RemoteError> {
+        let outcome = self.requester.read_travel_document(
+            &mut session.session,
+            scan,
+            lifetime_ms(OPERATION_LIFETIME),
+            keep_reading,
+        );
+        operation_result(outcome, ended_by(session.session.end()))
+    }
+
     /// Runs one operation on an open session with the default lifetime.
     ///
     /// # Errors
@@ -1444,8 +1488,7 @@ impl RemoteReader {
     /// expire `lifetime` after the request (section 8.1 item 2).
     ///
     /// # Errors
-    /// [`RemoteError`] when the phone reports no card, the operation cannot
-    /// be admitted, or it ends without a result.
+    /// As [`execute_on_session`].
     pub fn execute_on_with_lifetime(
         &mut self,
         session: &mut RemoteSession,
@@ -1514,19 +1557,23 @@ impl RemoteReader {
 
     /// Runs one operation against the phone holding `pair_id`, or the
     /// selected pairing when `None`, browsing until `discovery_timeout`
-    /// passes, on a session opened and closed for it.
+    /// passes, on a session opened and closed for it. A standalone scan
+    /// waits only for the scanner report, even when no card is present.
     ///
     /// # Errors
     /// [`RemoteError`] when no pairing matches, no phone opens a session for
-    /// it, the phone reports no card, or the operation ends without a
-    /// result.
+    /// it, a required card is absent, or the operation ends without a result.
     pub fn execute(
         &mut self,
         pair_id: Option<PairId>,
         operation: &CardOperation,
         discovery_timeout: Duration,
     ) -> Result<CardOperationResult, RemoteError> {
-        let mut session = self.open_session(pair_id, discovery_timeout)?;
+        let mut session = self.establish(
+            pair_id,
+            discovery_timeout,
+            CardWait::for_operation(operation),
+        )?;
         let result = self.execute_on(&mut session, operation);
         self.close_session(session);
         result
@@ -1651,6 +1698,27 @@ mod tests {
     const SUB_MILLISECOND_MS: u64 = 1;
 
     #[test]
+    fn only_a_standalone_scan_can_dial_without_waiting_for_a_login_card() {
+        use super::{CardOperation, CardWait, TravelRequest};
+
+        let scan = |fingerprint| {
+            CardOperation::ReadTravelDocument(
+                TravelRequest::reconstruct(TravelRequest::PORTRAIT, fingerprint).unwrap(),
+            )
+        };
+        let card = CertificateFingerprint::of_certificate(CERTIFICATE);
+        assert_eq!(CardWait::for_operation(&scan(None)), CardWait::Report);
+        assert_eq!(
+            CardWait::for_operation(&scan(Some(card))),
+            CardWait::Present
+        );
+        assert_eq!(
+            CardWait::for_operation(&CardOperation::ReadIdentity),
+            CardWait::Present
+        );
+    }
+
+    #[test]
     fn the_phones_reader_is_named_only_for_an_absent_card_beside_an_attached_reader() {
         let present = CardPresence::Present(
             CertificateFingerprint::of_certificate(CERTIFICATE),
@@ -1670,10 +1738,16 @@ mod tests {
             (present, CardReader::Attached, CardRequest::ToPhone),
             (present, CardReader::Absent, CardRequest::ToPhone),
         ] {
-            assert_eq!(
-                CardRequest::of(Some(CardStatusMessage { card, reader })),
-                request
-            );
+            for travel in [false, true] {
+                assert_eq!(
+                    CardRequest::of(Some(CardStatusMessage {
+                        card,
+                        reader,
+                        travel
+                    })),
+                    request
+                );
+            }
         }
         assert_eq!(CardRequest::of(None), CardRequest::ToPhone);
     }

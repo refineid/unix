@@ -28,7 +28,7 @@ RefineID uses two native presentation drivers sharing one headless controller (`
 
 RefineID maintains a unified core repository (`github.com/refineid/core`) providing authoritative cryptographic and protocol implementations. `refineid/unix` carries zero in-tree smart-card or RAPP protocol code and consumes the canonical modular crates from `refineid/core`:
    - `refineid-auth` and `refineid-card-ops`
-   - `refineid-rapp` and `refineid-rapp-requester` (CPace KC2 over Ristretto255, `Noise_XXpsk3` pairing and `Noise_KK` sessions with SHA-512, wire format v26.12.27), adapted to local Unix storage/BLE/session locks in `crates/rapp`
+   - `refineid-rapp` and `refineid-rapp-requester` (CPace KC2 over Ristretto255, `Noise_XXpsk3` pairing and `Noise_KK` sessions with SHA-512, wire format v26.12.28), adapted to local Unix storage/BLE/session locks in `crates/rapp`
    - `refineid-sign` and `refineid-doc-sign` (PAdES, CAdES, ASiC-E)
    - `refineid-emrtd` (ICAO Doc 9303 LDS1 personal data, EF.SOD, Active Authentication, and portraits)
    - `refineid-pace` (PACE and Brainpool P-384 Chip Authentication)
@@ -64,7 +64,7 @@ Drawing directly from HCI User Interface Management System (UIMS) literature (Ha
 │   • Background PC/SC SCardGetStatusChange listener thread   │
 │   • Weak PIN validation & policy constraints (4-12 digits)  │
 │   • Secret zeroization (ZeroizeOnDrop)                      │
-│   • RAPP CPace pairing controller (wire v26.12.27)          │
+│   • RAPP CPace pairing controller (wire v26.12.28)          │
 │   • Async signing dispatch queue                            │
 └───────────────┬─────────────────────────────▲───────────────┘
                 │                             │
@@ -142,17 +142,17 @@ same error path on both drivers.
 
 In accordance with [RAPP Transport and Discovery Hierarchy Specification](https://github.com/refineid/core/blob/main/Documentation/protocols/rapp-transport-and-discovery-hierarchy.md):
 1. **Local Card Reader Default**: Out of the box, the controller interfaces exclusively with local smart cards via `pcscd`. No background radio polling, mDNS queries, or local network sockets are active. The one connection made unasked is the HTTPS fetch of the EU trusted lists at start, when the cache is missing or a fetch is due (`crates/client/src/trusted_lists.rs`), so the first signing does not wait for it.
-2. **The Switch Is the Pairing**: Only the user's click moves the header bar's remote-use switch, and its position is stored beside the pairing records and restored at every launch. Turning it off forgets the phone at once, with no question, deleting its pairing record immediately (RAPP v26.12.27 section 4.6); turning it on offers the pairing prompt. A pairing that ends because the phone forgot this computer leaves the switch on and offers the pairing prompt. `--pair` opens the window with the switch on.
-3. **Outbound Discovery**: With the switch off nothing is browsed or dialed. With it on, the workstation browses for phones in pairing mode only while a code is tried, and looks for the paired phone while the pairing is usable; it dials the phone only when the phone appears, when a program asks for its card, or within 120 seconds of a lost session (RAPP v26.12.27 section 8.3), and never while the phone is withdrawn. Dialing is never shown.
+2. **The Switch Is the Pairing**: Only the user's click moves the header bar's remote-use switch, and its position is stored beside the pairing records and restored at every launch. Turning it off forgets the phone at once, with no question, deleting its pairing record immediately (RAPP v26.12.28 section 4.6); turning it on offers the pairing prompt. A pairing that ends because the phone forgot this computer leaves the switch on and offers the pairing prompt. `--pair` opens the window with the switch on.
+3. **Outbound Discovery**: With the switch off nothing is browsed or dialed. With it on, the workstation browses for phones in pairing mode only while a code is tried, and looks for the paired phone while the pairing is usable; it dials the phone only when the phone appears, when a program asks for its card, or within 120 seconds of a lost session (RAPP v26.12.28 section 8.3), and never while the phone is withdrawn. Dialing is never shown.
 4. **Values and Controls Only**: The window shows the identity line, controls, and the text a failed action needs. There is no card selector, no refresh button and no card presence badge: the identity line is the card.
-5. **One Phone per Computer**: The requester keeps one usable pairing. Pairing a phone deletes every earlier pairing immediately; any active session to a removed pairing closes with a best-effort `pairing_revoked` frame (RAPP v26.12.27 section 4.6).
+5. **One Phone per Computer**: The requester keeps one usable pairing. Pairing a phone deletes every earlier pairing immediately; any active session to a removed pairing closes with a best-effort `pairing_revoked` frame (RAPP v26.12.28 section 4.6).
 6. **The Local Card Wins**: With a card in a local reader and a phone paired, the local card is the card in use; the phone's card is used while no local card is present.
 7. **No Explaining Text**: No caption, subtitle or placeholder explains or restates what the window shows.
 8. **Concise Format Labels**: Format controls match the macOS app ("PDF" and "ASiC-E"), shown only when every queued document is a PDF; mixed or non-PDF piles sign into an ASiC-E container without a format picker.
 9. **Result and Errors Only**: The happy path shows the result and nothing else. A counter at its try limit is not listed.
 10. **Color Semantics**: Red marks errors and a credential below the retry floor; orange marks warnings such as an EstEID 2025 card whose initial Signature PIN 2 must be changed before signing; every other state is neutral.
 11. **No Confirmation Dialogs**: A chosen action happens.
-12. **This Computer's Name**: The workstation names itself to the phone `<operating system> - <host name>`, as "Linux - example-host", "FreeBSD - example-host" or "OpenBSD - example-host", shortened to 256 bytes at a character boundary, and sends it again at the start of every session; the phone's name is refreshed in the pairing record at every session (RAPP v26.12.27 section 4.3 items 3 and 4).
+12. **This Computer's Name**: The workstation names itself to the phone `<operating system> - <host name>`, as "Linux - example-host", "FreeBSD - example-host" or "OpenBSD - example-host", shortened to 256 bytes at a character boundary, and sends it again at the start of every session; the phone's name is refreshed in the pairing record at every session (RAPP v26.12.28 section 4.3 items 3 and 4).
 13. **No Recovery Buttons**: No paused state waits for a resume; back-offs stay silent and clear themselves.
 
 ### 3.4 The One Window
@@ -163,7 +163,7 @@ The window follows the Mac app's (`refineid-apple`, `Documentation/design/macos.
    - a card in a reader here: its holder's name, "Reading information…" until it is read, or "Remove the card from the reader for a moment." in orange when the reads repeated while the card settled did not read it;
    - remote use off: "Connect a card reader." with no reader, "Insert the card into the reader." with empty readers;
    - remote use on, a paired phone: "Insert the card into the phone's card reader." when it reports no card there, "*HOLDER NAME* (via phone)" while it serves a card;
-   - remote use on otherwise: "*phone* forgot this computer" when the phone said so, then the pairing prompt. A paired phone whose card is not shown is not shown either, and nothing says why (RAPP v26.12.27 section 4.7).
+   - remote use on otherwise: "*phone* forgot this computer" when the phone said so, then the pairing prompt. A paired phone whose card is not shown is not shown either, and nothing says why (RAPP v26.12.28 section 4.7).
 
    The holder's name is the authentication certificate's common name without its identifier; on an organisation card the organisation the subject names follows verbatim after a comma ("Juutilainen Denis, Testiorganisaatio Oy").
 
