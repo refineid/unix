@@ -9,11 +9,8 @@
 //! private key; nothing here prints or logs it. A pairing's file goes when
 //! its key does.
 //!
-//! The store lives beside, not inside, the directory earlier releases used:
-//! those records belong to an older protocol revision and are left
-//! untouched rather than misread. A record file of an earlier encoding
-//! revision in this directory belongs to an earlier protocol version: it
-//! is removed, and its pairing is made again.
+//! Core validates each record against the RAPP wire date. The owner
+//! removes superseded pairings. A read-only opener leaves files in place.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -79,9 +76,8 @@ impl FilePairingStore {
     }
 
     /// Opens (creating if needed) the store in `directory` and loads every
-    /// readable record. A record of an earlier encoding revision is
-    /// removed: its pairing is made again. Any other file that does not
-    /// decode is skipped, never rewritten.
+    /// readable record. A record with an earlier RAPP date is removed
+    /// so its holder can pair again. Other unreadable files are skipped.
     ///
     /// # Errors
     /// [`StoreError::WriteRefused`] when the directory cannot be created or
@@ -445,15 +441,14 @@ mod tests {
     };
     use crate::ids::PairId;
     use crate::store::{PairingStore, StoreError};
-    use crate::test_fixtures::{PAIRING_BLOB_MAGIC, PAIRING_BLOB_VERSION, record};
+    use crate::test_fixtures::record;
 
     /// Synthetic pair identifiers.
     const FIRST: [u8; refineid_rapp::PAIR_ID_SIZE] = *b"synthetic-pair-1";
     const SECOND: [u8; refineid_rapp::PAIR_ID_SIZE] = *b"synthetic-pair-2";
-    /// A revision before the one this build reads.
-    const EARLIER_REVISION: u8 = PAIRING_BLOB_VERSION - 1;
-    /// The body of a record of an earlier revision.
-    const EARLIER_BODY: &[u8] = b"synthetic record of an earlier revision";
+    /// Core requester persistence header, followed by the RAPP wire date.
+    const PAIRING_BLOB_MAGIC: &[u8] = b"RAPP-pair-record";
+    const SYNTHETIC_BODY: &[u8] = b"synthetic pairing";
     /// The permission bits of a mode.
     const PERMISSION_BITS: u32 = 0o777;
     /// The mode of the store's directory.
@@ -479,12 +474,9 @@ mod tests {
         std::env::temp_dir().join(format!("refineid-rapp-store-{suffix:x}"))
     }
 
-    /// A file holding a record of an earlier encoding revision.
-    fn earlier_blob() -> Vec<u8> {
-        let mut blob = PAIRING_BLOB_MAGIC.to_vec();
-        blob.push(EARLIER_REVISION);
-        blob.extend_from_slice(EARLIER_BODY);
-        blob
+    /// A record for another RAPP wire date with an opaque body.
+    fn other_blob(stamp: &[u8]) -> Vec<u8> {
+        [PAIRING_BLOB_MAGIC, stamp, SYNTHETIC_BODY].concat()
     }
 
     /// A synthetic home directory.
@@ -601,14 +593,19 @@ mod tests {
             let mut store = FilePairingStore::open(&directory).unwrap();
             store.insert(record(PairId::from_array(SECOND))).unwrap();
         }
+        let [year, month, day] = refineid_rapp::WIRE_VERSION_BYTES;
         let earlier_path = path_for(&directory, PairId::from_array(FIRST));
-        std::fs::write(&earlier_path, earlier_blob()).unwrap();
+        let future_path = directory.join("future.pair");
+        std::fs::write(&earlier_path, other_blob(&[year - 1, month, day])).unwrap();
+        std::fs::write(&future_path, other_blob(&[year + 1, month, day])).unwrap();
         let store = FilePairingStore::open_without_sweep(&directory).unwrap();
         assert_eq!(store.pair_ids(), [PairId::from_array(SECOND)]);
         assert!(earlier_path.exists());
+        assert!(future_path.exists());
         let swept = FilePairingStore::open(&directory).unwrap();
         assert_eq!(swept.pair_ids(), [PairId::from_array(SECOND)]);
         assert!(!earlier_path.exists());
+        assert!(future_path.exists());
         std::fs::remove_dir_all(&directory).unwrap();
     }
 

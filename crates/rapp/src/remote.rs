@@ -2130,7 +2130,10 @@ mod tests {
     }
 
     fn session(instance: &str, hints: Option<String>) -> StreamService {
-        let mut txt = vec![("v", "1".to_owned()), ("mode", "session".to_owned())];
+        let mut txt = vec![
+            ("v", refineid_rapp::WIRE_VERSION_TEXT.to_owned()),
+            ("mode", "session".to_owned()),
+        ];
         if let Some(hints) = hints {
             txt.push(("hints", hints));
         }
@@ -2152,6 +2155,26 @@ mod tests {
 
     fn names(services: &[StreamService]) -> Vec<&str> {
         services.iter().map(|svc| svc.instance.as_str()).collect()
+    }
+
+    #[test]
+    fn another_wire_date_cannot_trigger_a_dial_or_withdrawal() {
+        // A well-formed earlier RAPP wire date (discovery hierarchy section 4.3).
+        const INCOMPATIBLE_STAMP: &str = "26.12.27";
+
+        let mine = keys(MINE);
+        let mut stale = session("refineid-stale", None);
+        let mut gone = withdrawn("refineid-gone", &mine.withdrawal);
+        for service in [&mut stale, &mut gone] {
+            for (key, value) in &mut service.txt {
+                if key == "v" {
+                    INCOMPATIBLE_STAMP.clone_into(value);
+                }
+            }
+        }
+        let current = session("refineid-current", None);
+        let found = sessions_for(&mine, &[stale, gone, current]).unwrap();
+        assert_eq!(names(&found), ["refineid-current"]);
     }
 
     #[test]

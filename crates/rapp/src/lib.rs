@@ -33,10 +33,6 @@ pub(crate) mod test_fixtures {
 
     use crate::store::PairingRecord;
 
-    /// Format tag identifying a `RefineID` pairing-record blob.
-    pub(crate) const PAIRING_BLOB_MAGIC: &[u8] = b"RAPP-pair-record";
-    /// Current pairing-record blob encoding revision.
-    pub(crate) const PAIRING_BLOB_VERSION: u8 = 13;
     /// Synthetic pairing creation timestamp.
     pub(crate) const CREATED_AT_MS: u64 = 1_700_000_000_000;
     /// Synthetic phone display name.
