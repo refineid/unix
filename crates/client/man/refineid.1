@@ -11,7 +11,7 @@
 .\" WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
 .\" implied. See the License for the specific language governing
 .\" permissions and limitations under the License.
-.Dd October 31, 2026
+.Dd December 29, 2026
 .Dt REFINEID 1
 .Os
 .Sh NAME
@@ -525,11 +525,11 @@ phone, offline certificate tools and the reader itself.
 .Op Fl -save-signature Ar path
 .Op Fl -reader Ar substr
 .Xc
-eMRTD file extraction for FINEID cards and Finnish passports: reads DG1,
-DG2, DG7, EF.SOD hashes, DG14 CA, and DG15 AA, plus optional image export.
-Prompts for the CAN (or MRZ fields when
+By default, read a FINEID card or Finnish passport locally.
+Enter the CAN at the terminal or use
 .Fl -mrz
-is given).
+to enter MRZ fields.
+The report covers DG1, DG2, DG7, EF.SOD hashes, DG14 CA, and DG15 AA.
 .Bl -tag -width Ds
 .It Fl -mrz
 Authenticate via PACE(MRZ) instead of PACE(CAN).
@@ -541,6 +541,14 @@ Write the displayed-signature image.
 Narrow to readers whose name contains
 .Ar substr .
 .El
+.It Cm card emrtd Fl -remote
+Check a travel document through the paired phone.
+On success, show only the document format (TD1 or TD3) and the DG1 hash
+match reported by the phone.
+The command neither prints nor stores personal data.
+It requests no images and never prompts locally for a CAN or MRZ.
+Use this form without local reader, MRZ or image export options.
+If the request fails, the command stops without trying a local reader.
 .It Xo
 .Cm card sign-auth | sign-qualified
 .Fl -in Ar path

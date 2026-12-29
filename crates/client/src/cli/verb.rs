@@ -38,7 +38,7 @@
 pub enum VerbTag {
     /// `card` -- per-card readout (the default).
     CardCheck,
-    /// `card emrtd` -- eMRTD data-group read via PACE.
+    /// `card emrtd` -- local document read or paired phone request.
     CardEmrtd,
     /// `card sign-auth` -- PIN1-gated RSA signature on the
     /// auth key.
@@ -157,7 +157,7 @@ impl VerbTag {
     pub const fn summary(self) -> &'static str {
         match self {
             Self::CardCheck => "read the card: certificates, revocation, PINs",
-            Self::CardEmrtd => "read the travel-document data with the CAN",
+            Self::CardEmrtd => "read travel data locally or check it by phone",
             Self::PinActivate => "activate a new card's PINs",
             Self::PinChange => "change Basic PIN 1 or Signature PIN 2",
             Self::PinUnblock => "unblock Basic PIN 1 or Signature PIN 2 with the PUK",
@@ -315,7 +315,7 @@ impl VerbTag {
 pub enum Verb {
     /// `card` -- per-card readout (the default).
     CardCheck(super::card::CardArgs),
-    /// `card emrtd` -- eMRTD data-group read via PACE.
+    /// `card emrtd` -- local document read or paired phone request.
     CardEmrtd(super::card_emrtd::EmrtdArgs),
     /// `card sign-auth` / `card sign-qualified` (slot pivot
     /// inside `SignArgs::slot`).

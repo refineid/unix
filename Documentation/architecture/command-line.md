@@ -109,6 +109,17 @@ Citations are BibTeX keys in [`references.md`](../reference/references.md).
   time; a test fails while the file is stale, and another holds each
   command's completable options to the options its help text names.
 
+## Travel documents
+
+`refineid card emrtd` uses a local reader by default. Only a local read
+can prompt at the terminal, select a reader or save images. Use
+`refineid card emrtd --remote` for a read-only check on the paired phone.
+On success the command reports only the document format (TD1 or TD3)
+and the phone's confirmation that the DG1 hash matches. It requests no
+images and neither prints nor stores personal data. Only the phone
+handles credential prompts. A failed request ends the command. A local
+read requires a separate invocation.
+
 ## Reader sharing
 
 `refineid reader mode` and `refineid reader mode status` only read the
