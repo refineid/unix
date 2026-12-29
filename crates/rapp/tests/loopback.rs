@@ -6,7 +6,7 @@
 //!
 //! The custodian here is test scaffolding, not a product: the real
 //! custodians are the holder's phones. It speaks the exact wire of RAPP
-//! v26.12.28 so the requester is exercised end to end - code pairing
+//! v26.12.29 so the requester is exercised end to end - code pairing
 //! through `CPace` KC2 and `Noise_XXpsk3` with grant agreement, `Noise_KK`
 //! sessions opened by the custodian's `session.ready`, card reports with
 //! the certificate fingerprint, operations and their results, the
@@ -784,7 +784,7 @@ fn scanner_withdrawal_ends_a_standalone_read_without_offering_a_card() {
     let mut requester = test_requester();
     let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
     let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
-    let scan = TravelRequest::reconstruct(TravelRequest::PORTRAIT, None).unwrap();
+    let scan = TravelRequest::reconstruct(TravelRequest::ALL, None).unwrap();
     let proxy = std::thread::spawn(move || {
         let mut phone = custodian_session(&record, there);
         let mut scanner = absent(CardReader::Absent);

@@ -6,7 +6,7 @@
 //!
 //! This is the surface the CLI, the GUI, the TLS client, and the PKCS#11
 //! module use. Pairing browses for custodians in `mode=pairing` and tries
-//! the typed code with each one found, in turn (RAPP v26.12.28 section
+//! the typed code with each one found, in turn (RAPP v26.12.29 section
 //! 4.2, "Trying Each Custodian in Pairing Mode"). A session browses for
 //! custodians in `mode=session`, dials each, and opens with a routing
 //! value that is fresh per dial and keyed by the pairing's static
@@ -26,7 +26,7 @@
 //!
 //! The phone's word on the pairing comes only inside a session: a close
 //! carrying `pairing_revoked` revokes the pairing here at once (RAPP
-//! v26.12.28 section 4.6). Forgetting a pairing here destroys its key and
+//! v26.12.29 section 4.6). Forgetting a pairing here destroys its key and
 //! record immediately; if a session is currently open, it sends a
 //! best-effort `pairing_revoked` close on that session.
 //!
@@ -582,7 +582,7 @@ where
     operation_result(outcome, ended_by(session.end()))
 }
 
-/// Where the user is asked to give the phone its card (RAPP v26.12.28
+/// Where the user is asked to give the phone its card (RAPP v26.12.29
 /// section 8.4 item 6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardRequest {
@@ -1062,7 +1062,7 @@ impl RemoteReader {
 
     /// Pairs with the phone showing `code`, trying each phone in pairing
     /// mode found until `discovery_timeout` passes with none tried (RAPP
-    /// v26.12.28 section 4.2, "Trying Each Custodian in Pairing Mode").
+    /// v26.12.29 section 4.2, "Trying Each Custodian in Pairing Mode").
     ///
     /// Every profile the offer names is requested and granted; the phone
     /// decides what it grants and the sets must agree.
@@ -1452,6 +1452,7 @@ impl RemoteReader {
     }
 
     /// Request the selected fields after checking [`RemoteSession::can_read_travel`].
+    /// Pass the exact selection of DG1 fields and images for phone consent.
     /// Use [`Self::dial_session`] for standalone scans. Return false on any
     /// poll or progress event to cancel and disconnect (§9.4).
     ///

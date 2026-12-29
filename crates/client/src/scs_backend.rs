@@ -1631,6 +1631,22 @@ mod tests {
         }
     }
 
+    impl refineid_pcsc::DocumentSession for StrictCard {
+        type Channel<'a> = crate::test_card::SyntheticRead<'a>;
+
+        fn read_document<R>(
+            self,
+            body: impl FnOnce(Self::Channel<'_>) -> R,
+        ) -> Result<R, Self::Error> {
+            if self.access != refineid_pcsc::ReaderAccessCap::Read || self.in_transaction {
+                return Err(refineid_pcsc::PcscError::Transport(
+                    "public read requires a read session".into(),
+                ));
+            }
+            refineid_pcsc::DocumentSession::read_document(self.inner, body)
+        }
+    }
+
     impl refineid_card_ops::CardSessionTransport for StrictCard {
         fn atr(&self) -> Result<refineid_atr::Atr, refineid_atr::AtrError> {
             self.inner.atr()
@@ -1690,6 +1706,18 @@ mod tests {
             refineid_card_ops::CardSessionTransport::reset(&mut card)?;
             Ok(result)
         }
+    }
+
+    #[test]
+    fn public_reads_refuse_pin_sessions_before_entering_the_callback() -> TestResult {
+        let card = StrictCard {
+            inner: SyntheticCard::with_tries(TRIES_SERVED)?,
+            access: refineid_pcsc::ReaderAccessCap::PinSequence,
+            in_transaction: false,
+        };
+        let mut entered = false;
+        let result = refineid_pcsc::DocumentSession::read_document(card, |_| entered = true);
+        check_true(result.is_err() && !entered, "read refused on PIN session")
     }
 
     #[test]

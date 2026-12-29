@@ -298,8 +298,10 @@ impl fmt::Display for EmrtdReadReport {
         writeln!(f, "issuing country:  {}", m.issuing_country)?;
         writeln!(f, "document number:  {}", m.document_number)?;
         writeln!(f, "nationality:      {}", m.nationality)?;
-        if let Some(opt) = &m.optional_data {
-            writeln!(f, "optional data:    {opt}")?;
+        match (&m.optional_data, &m.optional_data_2) {
+            (Some(first), Some(second)) => writeln!(f, "optional data:    {first} {second}")?,
+            (Some(field), None) | (None, Some(field)) => writeln!(f, "optional data:    {field}")?,
+            (None, None) => {}
         }
         // MRZ identifiers carry the on-card form (A-Z + `<`);
         // `.spaced()` converts inner fillers to spaces for the

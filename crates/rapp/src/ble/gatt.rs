@@ -1,7 +1,7 @@
 // Copyright 2026 Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
-//! The GATT client connection setup of RAPP v26.12.28 section 5.2 over one
+//! The GATT client connection setup of RAPP v26.12.29 section 5.2 over one
 //! ATT bearer, and the channel it leaves open.
 //!
 //! Setup runs, in order: the MTU exchange (Bluetooth Core Specification
@@ -36,7 +36,7 @@ use super::att::{
 pub const ATT_TRANSACTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most channel indications held for the transport: every fragment of
-/// one longest SAR message (RAPP v26.12.28 section 5.3).
+/// one longest SAR message (RAPP v26.12.29 section 5.3).
 const PENDING_INDICATION_LIMIT: usize = BLE_SAR_SEQUENCE_LIMIT;
 
 /// One ATT bearer: the L2CAP ATT channel of one LE connection, carrying
