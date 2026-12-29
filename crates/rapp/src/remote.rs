@@ -30,12 +30,11 @@
 //! record immediately; if a session is currently open, it sends a
 //! best-effort `pairing_revoked` close on that session.
 //!
-//! An open session reports which card the phone holds, if any (section
-//! 8.4); an operation is sent only on a session that reports one, and the
-//! phone's identity is offered only on a certificate whose fingerprint the
-//! phone confirmed on a session. The certificate is read from the phone
-//! and handed to the caller, which holds it in memory; nothing here
-//! stores it.
+//! An open session reports the phone's card, if any (section 8.4), and
+//! separate offers for standalone and card-bound travel reads (section
+//! 9.4). Only a standalone scan can proceed without a card report showing
+//! an identity. A login identity requires a certificate whose fingerprint
+//! the phone confirmed on a session. The caller holds it in memory.
 //!
 //! A reader that follows a [`Withdrawal`] stops when it is raised (section
 //! 4.5 item 8): its open session closes with `service_withdrawn`, a dial
@@ -786,8 +785,9 @@ impl RemoteSession {
         self.session.card_present() == Some(true)
     }
 
-    /// Whether this selection is available on the live session (§9.4).
-    /// A standalone scan needs the scanner offer but no login card.
+    /// Whether the live session grants this selection (§9.4). A standalone
+    /// scan requires `travel`. An identity read requires `card_travel` and
+    /// the selected authentication fingerprint. Neither offer implies the other.
     #[must_use]
     pub fn can_read_travel(&self, scan: TravelRequest) -> bool {
         self.session.can_read_travel(scan)
@@ -798,16 +798,12 @@ impl RemoteSession {
     /// none.
     #[must_use]
     pub const fn card_fingerprint(&self) -> Option<CertificateFingerprint> {
-        match self.session.card_status() {
-            Some(CardStatusMessage {
-                card: CardPresence::Present(fingerprint, _),
-                ..
-            }) => Some(fingerprint),
-            Some(CardStatusMessage {
-                card: CardPresence::Absent,
-                ..
-            })
-            | None => None,
+        let Some(status) = self.session.card_status() else {
+            return None;
+        };
+        match status.card.credential() {
+            Some((fingerprint, _)) => Some(fingerprint),
+            None => None,
         }
     }
 
@@ -1453,8 +1449,10 @@ impl RemoteReader {
 
     /// Request the selected fields after checking [`RemoteSession::can_read_travel`].
     /// Pass the exact selection of DG1 fields and images for phone consent.
-    /// Use [`Self::dial_session`] for standalone scans. Return false on any
-    /// poll or progress event to cancel and disconnect (§9.4).
+    /// Use [`Self::dial_session`] for standalone scans. Keep an identity
+    /// read bound to the selected fingerprint even when a separate scanner
+    /// is available. Return false on any poll or progress event to cancel
+    /// and disconnect (§9.4).
     ///
     /// # Errors
     /// [`RemoteError`] on failed admission, rejection, cancellation or loss.
@@ -1653,9 +1651,9 @@ impl RemoteReader {
 )]
 mod tests {
     use refineid_rapp::{
-        AnnouncementCandidate, DiscoveryKey, InstanceName, PairId, RappSigningAvailability,
-        ResultError, RoutingKey, TransportProfile, WithdrawalKey, WithdrawnRecord, X25519_KEY_SIZE,
-        discovery_epoch, withdrawal_counter,
+        AnnouncementCandidate, DiscoveryKey, InstanceName, PairId, RappCardTravel,
+        RappSigningAvailability, ResultError, RoutingKey, TransportProfile, WithdrawalKey,
+        WithdrawnRecord, X25519_KEY_SIZE, discovery_epoch, withdrawal_counter,
     };
 
     use std::time::{Duration, Instant};
@@ -1724,6 +1722,7 @@ mod tests {
         let present = CardPresence::Present(
             CertificateFingerprint::of_certificate(CERTIFICATE),
             RappSigningAvailability::Available,
+            RappCardTravel::Unavailable,
         );
         for (card, reader, request) in [
             (

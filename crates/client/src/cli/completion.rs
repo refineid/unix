@@ -141,7 +141,7 @@ pub const fn arguments(tag: VerbTag) -> Arguments {
                 READER,
                 Opt {
                     flag: "--remote",
-                    summary: "check a travel document through the paired phone",
+                    summary: "request a standalone scan on the paired phone",
                     value: Value::None,
                 },
             ],

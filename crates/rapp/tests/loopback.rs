@@ -35,10 +35,11 @@ use refineid_rapp::{
     OperationResultMessage, PAIRING_BUSY_RETRY_AFTER_MIN_MS, PAIRING_CANDIDATES_MAX, PairId,
     PairRecord, PairingBusy, PairingCode, PairingHandshake, PairingOffer, PairingState,
     PingChallenge, ProfileName, ProgressEvent, ProtocolErrorMessage, ProxyDispatch, ProxyFailure,
-    ProxyOperationEngine, QUIT_WITHDRAWAL_BOUND_MS, RappSigningAvailability, RecordStoreError,
-    RequesterSessionEnd, ResultError, RuntimePoll, RuntimeReceive, SESSION_READY_NONCE_SIZE,
-    SessionHandshake, SignatureAlgorithm, TransportProfile, TypedMessage, UserApproval,
-    generate_pair_key_material, standard_pairing_context_v2,
+    ProxyOperationEngine, QUIT_WITHDRAWAL_BOUND_MS, RappCardTravel, RappSigningAvailability,
+    RecordStoreError, RequesterSessionEnd, ResultError, RuntimePoll, RuntimeReceive,
+    SESSION_READY_NONCE_SIZE, SessionHandshake, SignatureAlgorithm, TransportProfile,
+    TravelRequest, TypedMessage, UserApproval, generate_pair_key_material,
+    standard_pairing_context_v2,
 };
 use refineid_rapp_core::engine::{
     AdmissionError, OpenedConnection, OperationOutcome, PairingCandidateSource, PairingConnection,
@@ -257,12 +258,21 @@ fn authentication_operation() -> CardOperation {
 /// The card report of a phone serving the card whose certificate is
 /// `certificate` over NFC, with no card reader attached.
 fn present(certificate: &[u8]) -> CardStatusMessage {
+    card_report(
+        CertificateFingerprint::of_certificate(certificate),
+        RappSigningAvailability::Available,
+        RappCardTravel::Unavailable,
+    )
+}
+
+fn card_report(
+    fingerprint: CertificateFingerprint,
+    signing: RappSigningAvailability,
+    card_travel: RappCardTravel,
+) -> CardStatusMessage {
     CardStatusMessage {
         travel: false,
-        card: CardPresence::Present(
-            CertificateFingerprint::of_certificate(certificate),
-            RappSigningAvailability::Available,
-        ),
+        card: CardPresence::Present(fingerprint, signing, card_travel),
         reader: CardReader::Absent,
     }
 }
@@ -495,10 +505,8 @@ impl<T: FrameTransport> Custodian<T> {
         self.send_dispatch(finished);
     }
 
-    /// Takes an admitted consequential request to the holder's PIN prompt,
-    /// which is the holder's consent (section 8.2 item 3), and reports the
-    /// prompt on screen.
-    fn show_pin_prompt(&mut self, request: &OperationRequest) {
+    /// Report that the holder can see the approval request (section 8.2 item 3).
+    fn show_consent(&mut self, request: &OperationRequest) {
         let dispatch = self
             .operations
             .prerequisites_complete(
@@ -779,8 +787,6 @@ fn a_session_reports_which_card_the_phone_serves() {
 
 #[test]
 fn scanner_withdrawal_ends_a_standalone_read_without_offering_a_card() {
-    use refineid_rapp::TravelRequest;
-
     let mut requester = test_requester();
     let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
     let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
@@ -829,6 +835,67 @@ fn scanner_withdrawal_ends_a_standalone_read_without_offering_a_card() {
     );
     assert!(!session.can_read_travel(scan));
     assert_eq!(session.card_present(), Some(false));
+    requester.disconnect(&mut session, CloseReason::Complete);
+    proxy.join().unwrap();
+}
+
+#[test]
+fn a_bound_read_requires_its_own_offer_and_cannot_switch_to_the_scanner() {
+    let mut requester = test_requester();
+    let (pair_id, record) = paired(&mut requester, &[ProfileName::CardStatus]);
+    let (here, there) = MemoryTransport::pair(CANDIDATE, DEADLINE);
+    let selected = CertificateFingerprint::of_certificate(CERTIFICATE);
+    let other = CertificateFingerprint::of_certificate(OTHER_CERTIFICATE);
+    let scan = |card| TravelRequest::reconstruct(TravelRequest::DOCUMENT_TYPE, card).unwrap();
+    let bound = scan(Some(selected));
+    let standalone = scan(None);
+    let proxy = std::thread::spawn(move || {
+        let mut phone = custodian_session(&record, there);
+        let mut status = card_report(
+            selected,
+            RappSigningAvailability::Available,
+            RappCardTravel::Available,
+        );
+        phone.report_card(status);
+        let request = phone.admit();
+        assert_eq!(request.operation, CardOperation::ReadTravelDocument(bound));
+        phone.show_consent(&request);
+        status.travel = true;
+        phone.report_card(status);
+        phone.report_card(CardStatusMessage {
+            travel: true,
+            ..present(CERTIFICATE)
+        });
+        assert_eq!(phone.receive_close(), CloseReason::Complete);
+    });
+    let mut session = requester.connect(pair_id, here).unwrap();
+    assert_eq!(
+        requester.await_card_report(&mut session, DEADLINE),
+        Ok(true)
+    );
+    assert!(session.can_read_travel(bound));
+    assert!(!session.can_read_travel(standalone));
+    assert!(!session.can_read_travel(scan(Some(other))));
+
+    // Only the matching bound read reaches the phone. Losing its offer
+    // during consent leaves just the standalone scanner available.
+    let mut expect_rejection = |selection, reason| {
+        let result = execute_on_session(
+            &mut requester,
+            &mut session,
+            &CardOperation::ReadTravelDocument(selection),
+            Duration::from_millis(LIFETIME_MS),
+        );
+        let expected = OperationOutcome::Rejected(reason);
+        assert_eq!(result, Err(RemoteError::Outcome(Box::new(expected))));
+    };
+    expect_rejection(standalone, ResultError::UnsupportedParameter);
+    expect_rejection(scan(Some(other)), ResultError::CardError);
+    expect_rejection(bound, ResultError::UnsupportedParameter);
+    // A new bound request is now refused locally, even for the same card.
+    expect_rejection(bound, ResultError::UnsupportedParameter);
+    assert!(!session.can_read_travel(bound));
+    assert!(session.can_read_travel(standalone));
     requester.disconnect(&mut session, CloseReason::Complete);
     proxy.join().unwrap();
 }
@@ -1430,7 +1497,7 @@ fn authentication_runs_through_the_pin_prompt_to_its_signature() {
     let (mut session, proxy) = connected(&mut requester, pair_id, proxy_pairing, move |mut c| {
         let request = c.admit();
         assert_eq!(request.operation, authentication_operation());
-        c.show_pin_prompt(&request);
+        c.show_consent(&request);
         let approval = UserApproval::for_request(&request, SESSION_START_MS);
         let ProxyDispatch::ExecuteCardCommand { command, .. } = c
             .operations
@@ -1500,7 +1567,7 @@ fn a_denial_ends_the_operation_and_the_session_carries_the_next() {
     let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
     let (mut session, proxy) = connected(&mut requester, pair_id, proxy_pairing, |mut c| {
         let request = c.admit();
-        c.show_pin_prompt(&request);
+        c.show_consent(&request);
         let denied = c
             .operations
             .finish_failure(request.operation_id, ProxyFailure::UserDenied)
@@ -1648,7 +1715,7 @@ fn quitting_during_the_pin_prompt_tells_the_phone_within_the_quit_bound() {
     let (pair_id, proxy_pairing) = paired(&mut requester, &granted);
     let (mut session, proxy) = connected(&mut requester, pair_id, proxy_pairing, move |mut c| {
         let request = c.admit();
-        c.show_pin_prompt(&request);
+        c.show_consent(&request);
         // The computer quits while the holder reads the prompt.
         let quit_at = Instant::now();
         withdrawal.raise();
@@ -1760,14 +1827,18 @@ fn only_a_chosen_document_can_request_a_deferred_certificate() {
     let (requester_transport, proxy_transport) = MemoryTransport::pair(CANDIDATE, DEADLINE);
     let proxy = std::thread::spawn(move || {
         let mut phone = custodian_session(&proxy_pairing, proxy_transport);
-        let mut report = present(CERTIFICATE);
-        report.card = CardPresence::Present(
-            CertificateFingerprint::of_certificate(CERTIFICATE),
-            RappSigningAvailability::OnDemand,
-        );
-        phone.report_card(report);
+        let deferred = |travel| {
+            card_report(
+                CertificateFingerprint::of_certificate(CERTIFICATE),
+                RappSigningAvailability::OnDemand,
+                travel,
+            )
+        };
+        phone.report_card(deferred(RappCardTravel::Unavailable));
         let request = phone.admit();
         assert_eq!(request.profile, ProfileName::DocumentSigning);
+        // A change in travel access preserves the signing selection.
+        phone.report_card(deferred(RappCardTravel::Available));
         phone.answer_read(
             request.operation_id,
             &CardOperationResult::Certificate(CERTIFICATE.to_vec()),

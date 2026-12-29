@@ -22,8 +22,8 @@ pub(super) fn run() -> ExitCode {
         eprintln!("card emrtd: invalid travel selection");
         return ExitStatus::RuntimeFailure.into();
     };
-    // A standalone operation waits for the scanner report even with no
-    // registered card. Core checks the live offer and complete disclosure.
+    // Core requires the live standalone scanner offer even when the phone
+    // also reports an identity that can serve a card-bound read.
     let result = RemoteReader::open_local().and_then(|mut reader| {
         reader.execute(
             None,
@@ -57,6 +57,29 @@ mod tests {
         assert_eq!(scan.fingerprint(), None);
         assert_eq!(scan.fields(), super::TravelRequest::DOCUMENT_TYPE);
         assert!(!scan.available(None));
+        Ok(())
+    }
+
+    #[test]
+    fn a_travel_card_alone_is_insufficient() -> Result<(), refineid_rapp::CardOperationError> {
+        use refineid_rapp::{
+            CardPresence, CardReader, CardStatusMessage, CertificateFingerprint, RappCardTravel,
+            RappSigningAvailability,
+        };
+
+        let scan = super::request()?;
+        let mut status = CardStatusMessage {
+            travel: false,
+            card: CardPresence::Present(
+                CertificateFingerprint::of_certificate(b"synthetic authentication certificate"),
+                RappSigningAvailability::Available,
+                RappCardTravel::Available,
+            ),
+            reader: CardReader::Attached,
+        };
+        assert!(!scan.available(Some(status)));
+        status.travel = true;
+        assert!(scan.available(Some(status)));
         Ok(())
     }
 }
