@@ -113,7 +113,11 @@ Citations are BibTeX keys in [`references.md`](../reference/references.md).
 
 `refineid card emrtd` uses a local reader by default. Only a local read
 can prompt at the terminal, select a reader or save images. Use
-`refineid card emrtd --remote` for a read-only check on the paired phone.
+`refineid card emrtd --remote` for a standalone scan on the paired phone.
+The command sends no authentication fingerprint. It requires the phone's
+live `travel` offer, even when the phone also reports a login card. A
+`card_travel` offer alone cannot authorize this scan.
+
 On success the command reports only the document format (TD1 or TD3)
 and the phone's confirmation that the DG1 hash matches. It requests no
 images and neither prints nor stores personal data. Only the phone

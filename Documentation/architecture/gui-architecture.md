@@ -168,6 +168,10 @@ The window follows the Mac app's (`refineid-apple`, `Documentation/design/macos.
    The holder's name is the authentication certificate's common name without its identifier; on an organisation card the organisation the subject names follows verbatim after a comma ("Juutilainen Denis, Testiorganisaatio Oy").
 
    Only the holder's name is in the primary text colour.
+   The phone's travel offers are independent of this identity. RAPP §9.4
+   requires both `travel` (standalone scanner) and `card_travel` (bound
+   to the reported card) in every `card.status`. A change to either flag
+   alone leaves the login identity and signing selection unchanged.
 2. **EstEID 2025 unchanged initial PIN 2 notice**: when an inserted EstEID 2025 card reports an unchanged initial Signature PIN 2 (`DF 2F == 00`), a rounded bordered orange notice box ("Change PIN 2 so you can sign documents.") replaces the document drop area, the PIN Codes button tints orange, and the PIN Codes window auto-opens once per insertion pre-selecting "Change PIN 2".
 3. **The document drop area**, while signing is available or documents wait: files are dragged in or picked with "Choose…" inside a rounded bordered box; the pile lists every document with a file icon, middle truncation, an always-visible removal button ("Remove *name*"), a divider, and link-style "Add…" and "Clear" actions.
 4. **The signing controls**, while documents wait: the "PDF" / "ASiC-E" toggle (hidden unless every queued document is a PDF) and a centered prominent "Sign…" button. For a local card, clicking "Sign…" opens a modal "Enter Signature PIN 2" prompt ("Cancel" / "Sign") instead of showing an inline PIN 2 field. For a paired phone that grants document signing, "Sign…" dispatches directly and Signature PIN 2 is typed on the phone.

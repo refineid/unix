@@ -22,11 +22,12 @@ hashes, DG14 CA, and DG15 AA.
   --save-signature P  displayed-signature image
   --reader S          narrow to readers whose name contains S
 
-  --remote            check a travel document through the paired phone
-Use --remote alone. Success shows only the document format (TD1 or TD3)
-and the DG1 hash match reported by the phone. The command neither prints
-nor stores personal data. It requests no images and never prompts locally
-for a CAN or MRZ. If the request fails, there is no local fallback.
+  --remote            request a standalone scan on the paired phone
+Use --remote alone. The phone must offer standalone scanning. No login
+card is required or selected. Success shows only the document format
+(TD1 or TD3) and the DG1 hash match reported by the phone. The command
+neither prints nor stores personal data. It requests no images and never
+prompts locally for a CAN or MRZ. If the request fails, the command stops.
 ";
 
 /// The device reading the document handles any credential prompts.
