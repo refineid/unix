@@ -81,7 +81,7 @@ _refineid_card() {
   if _refineid_verbs; then
     local -a verbs
     verbs=(
-      'emrtd:read the travel-document data with the CAN'
+      'emrtd:read travel data locally or check it by phone'
       'sign-auth:sign a file with the authentication key'
       'sign-qualified:sign a file with the qualified-signature key'
       'decrypt-auth:decrypt a file with the authentication key'
@@ -101,7 +101,8 @@ _refineid_card() {
         '--mrz[authenticate via PACE(MRZ) instead of PACE(CAN)]' \
         '--save-face[face image]:file:_files' \
         '--save-signature[displayed-signature image]:file:_files' \
-        '--reader[narrow to readers whose name contains S]:substring'
+        '--reader[narrow to readers whose name contains S]:substring' \
+        '--remote[check a travel document through the paired phone]'
       ;;
     sign-auth)
       shift words; (( CURRENT-- ))

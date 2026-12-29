@@ -139,6 +139,11 @@ pub const fn arguments(tag: VerbTag) -> Arguments {
                     value: Value::File,
                 },
                 READER,
+                Opt {
+                    flag: "--remote",
+                    summary: "check a travel document through the paired phone",
+                    value: Value::None,
+                },
             ],
         },
         VerbTag::CardSignAuth | VerbTag::CardSignQualified => Arguments {
