@@ -690,6 +690,35 @@ impl CardTransport for SyntheticCard {
     }
 }
 
+/// Borrow the card for a public read without exposing its credential path.
+pub(crate) struct SyntheticRead<'a>(&'a mut SyntheticCard);
+
+impl CardTransport for SyntheticRead<'_> {
+    type Error = PcscError;
+
+    fn transmit(&mut self, apdu: &CommandApdu) -> Result<TransportOutcome, Self::Error> {
+        self.0.transmit(apdu)
+    }
+
+    fn transmit_credential(
+        &mut self,
+        _command: CredentialCommand,
+    ) -> Result<TransportOutcome, Self::Error> {
+        Err(PcscError::CredentialOutsideTransaction)
+    }
+}
+
+impl refineid_pcsc::DocumentSession for SyntheticCard {
+    type Channel<'a> = SyntheticRead<'a>;
+
+    fn read_document<R>(
+        mut self,
+        body: impl FnOnce(Self::Channel<'_>) -> R,
+    ) -> Result<R, Self::Error> {
+        Ok(body(SyntheticRead(&mut self)))
+    }
+}
+
 impl CardSessionTransport for SyntheticCard {
     fn atr(&self) -> Result<Atr, AtrError> {
         Atr::new(MINIMAL_DIRECT_ATR)

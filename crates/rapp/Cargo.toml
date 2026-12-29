@@ -1,6 +1,6 @@
 [package]
 name = "refineid-rapp-core"
-description = "Remote Authorization Proxy Protocol (RAPP) v26.12.28 Unix adapter over refineid-rapp-requester."
+description = "Remote Authorization Proxy Protocol (RAPP) v26.12.29 Unix adapter over refineid-rapp-requester."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
