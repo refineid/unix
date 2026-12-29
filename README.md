@@ -15,7 +15,7 @@ This repository ships three user-facing components:
 - **`refineid`** — command-line tool: card readout, eMRTD inspection,
   PIN management, qualified document signing (PAdES / CAdES / ASiC-E with
   RFC 3161 timestamps and EU Trusted List validation), revocation checks,
-  SCS localhost bridge, and Web eID native host. See
+  [SCS localhost bridge](Documentation/architecture/scs.md), and Web eID native host. See
   [command-line.md](Documentation/architecture/command-line.md) and
   [`refineid(1)`](crates/client/man/refineid.1).
 - **`librefineid_pkcs11.so` / `librefineid_pkcs11_local.so`** — PKCS#11
