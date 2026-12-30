@@ -484,14 +484,9 @@ fn build_prompt_window(
                         &challenge_nonce,
                         pin1,
                     ),
-                    (
-                        WebEidCommand::Sign {
-                            hash,
-                            hash_function,
-                            ..
-                        },
-                        WebEidPin::Pin2(pin2),
-                    ) => execute_sign(&PcscBackend, &prev_bg, &hash, hash_function, pin2),
+                    (WebEidCommand::Sign { digest, .. }, WebEidPin::Pin2(pin2)) => {
+                        execute_sign(&PcscBackend, &prev_bg, &digest, pin2)
+                    }
                     _ => Err(WebEidError::fatal("Unexpected command")),
                 };
                 let _ = tx.send(res);

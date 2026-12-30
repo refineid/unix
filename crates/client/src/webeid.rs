@@ -32,7 +32,9 @@ use refineid_cms::container::{
 use refineid_cms::x509::{
     Certificate, EcCurve, OwnedCert, PublicKeyAlgorithm, extract_rsa_public_key,
 };
-use refineid_digest::{EcdsaPrehash, Sha256, Sha384, Sha512, UnvalidatedDigest};
+use refineid_digest::{
+    EcdsaPrehash, Sha2Alg, Sha2Digest, Sha256, Sha384, Sha512, UnvalidatedDigest,
+};
 use refineid_pcsc::{ReaderAccessCap, ReaderBackend, ReaderBackendOps as _};
 use refineid_pkcs15::{CertSlot, ChipSerial, PKCS15_AID, Pkcs15Ops as _, render_chip_serial};
 use refineid_sign::{
@@ -61,7 +63,7 @@ pub const ERR_INVALID_ARGUMENT: &str = "ERR_WEBEID_NATIVE_INVALID_ARGUMENT";
 pub const ERR_NATIVE_FATAL: &str = "ERR_WEBEID_NATIVE_FATAL";
 
 /// Native messaging frame length header width in bytes (`u32`).
-const FRAME_HEADER_BYTES: usize = 4;
+const FRAME_HEADER_BYTES: usize = size_of::<u32>();
 /// Minimum accepted native messaging JSON payload size (`web-eid-app`).
 const MIN_MESSAGE_BYTES: usize = 5;
 /// Maximum accepted native messaging JSON payload size (`web-eid-app`).
@@ -74,14 +76,6 @@ const MAX_CHALLENGE_NONCE_LEN: usize = 128;
 const MAX_ORIGIN_LEN: usize = 256;
 /// Standard HTTPS default port rejected in non-canonical origin strings.
 const HTTPS_DEFAULT_PORT: u16 = 443;
-/// SHA-256 digest byte length.
-const SHA256_BYTES: usize = 32;
-/// SHA-384 digest byte length.
-const SHA384_BYTES: usize = 48;
-/// SHA-512 digest byte length.
-const SHA512_BYTES: usize = 64;
-/// Number of digests concatenated in the Web eID auth payload (`H(origin) || H(nonce)`).
-const CONCATENATED_HASH_COUNT: usize = 2;
 /// Standard Estonian eID pristine PIN retry limit.
 const ESTONIAN_RETRY_LIMIT: u8 = 3;
 /// Standard FINEID pristine PIN retry limit.
@@ -213,6 +207,75 @@ pub enum WebEidHashFunction {
     Sha512,
 }
 
+/// A supported, non-sentinel digest whose algorithm is fixed by its variant.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WebEidDigest(DigestValue);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DigestValue {
+    Sha256(Sha256),
+    Sha384(Sha384),
+    Sha512(Sha512),
+}
+
+impl fmt::Debug for WebEidDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("WebEidDigest")
+            .field(&self.function())
+            .finish()
+    }
+}
+
+impl WebEidDigest {
+    fn parse(function: WebEidHashFunction, bytes: &[u8]) -> Result<Self, WebEidError> {
+        let digest =
+            Sha2Digest::from_unvalidated(function.algorithm(), UnvalidatedDigest::new(bytes))
+                .map_err(|_| {
+                    WebEidError::invalid_argument("Hash length does not match hashFunction")
+                })?;
+        Self::checked(digest)
+    }
+
+    fn checked(digest: Sha2Digest) -> Result<Self, WebEidError> {
+        if digest.is_degenerate() {
+            return Err(WebEidError::invalid_argument(
+                "Hash must not be a degenerate sentinel digest",
+            ));
+        }
+        Ok(Self(match digest {
+            Sha2Digest::Sha256(value) => DigestValue::Sha256(value),
+            Sha2Digest::Sha384(value) => DigestValue::Sha384(value),
+            Sha2Digest::Sha512(value) => DigestValue::Sha512(value),
+            Sha2Digest::Sha224(_) => {
+                return Err(WebEidError::invalid_argument("Unsupported hashFunction"));
+            }
+        }))
+    }
+
+    const fn function(&self) -> WebEidHashFunction {
+        match self.0 {
+            DigestValue::Sha256(_) => WebEidHashFunction::Sha256,
+            DigestValue::Sha384(_) => WebEidHashFunction::Sha384,
+            DigestValue::Sha512(_) => WebEidHashFunction::Sha512,
+        }
+    }
+
+    fn validate_for(&self, profile: WebEidKeyProfile) -> Result<(), WebEidError> {
+        if let (WebEidKeyProfile::EcdsaP384, DigestValue::Sha512(value)) = (profile, self.0) {
+            let prehash = EcdsaPrehash::from_unvalidated(UnvalidatedDigest::new(value.as_bytes()))
+                .map_err(|_| {
+                    WebEidError::invalid_argument("Hash must not be a degenerate sentinel digest")
+                })?;
+            P384PrehashInt::from_ecdsa_prehash(prehash).map_err(|_| {
+                WebEidError::invalid_argument(
+                    "SHA-512 digest truncates to a degenerate P-384 prehash",
+                )
+            })?;
+        }
+        Ok(())
+    }
+}
+
 impl WebEidHashFunction {
     /// Parse a Web eID `hashFunction` wire string (`SHA-256`, `SHA-384`, `SHA-512`).
     ///
@@ -227,13 +290,11 @@ impl WebEidHashFunction {
         }
     }
 
-    /// Expected digest byte length.
-    #[must_use]
-    pub const fn digest_len(self) -> usize {
+    const fn algorithm(self) -> Sha2Alg {
         match self {
-            Self::Sha256 => SHA256_BYTES,
-            Self::Sha384 => SHA384_BYTES,
-            Self::Sha512 => SHA512_BYTES,
+            Self::Sha256 => Sha2Alg::Sha256,
+            Self::Sha384 => Sha2Alg::Sha384,
+            Self::Sha512 => Sha2Alg::Sha512,
         }
     }
 
@@ -275,10 +336,8 @@ pub enum WebEidCommand {
         origin: WebEidOrigin,
         /// DER-encoded signing certificate selected by the caller.
         certificate_der: Vec<u8>,
-        /// Pre-computed digest bytes matching `hash_function`.
-        hash: Vec<u8>,
-        /// Digest algorithm used to produce `hash`.
-        hash_function: WebEidHashFunction,
+        /// Pre-computed digest checked at the native messaging boundary.
+        digest: WebEidDigest,
         /// Optional UI language hint.
         lang: Option<String>,
     },
@@ -382,21 +441,10 @@ fn parse_sign_args(args: &serde_json::Map<String, Value>) -> Result<WebEidComman
     let hash = crate::text::base64_decode(hash_b64)
         .ok_or_else(|| WebEidError::invalid_argument("Invalid base64 hash"))?;
     let hash_function = WebEidHashFunction::parse(required_string(args, "hashFunction")?)?;
-    if hash.len() != hash_function.digest_len() {
-        return Err(WebEidError::invalid_argument(
-            "Hash length does not match hashFunction",
-        ));
-    }
-    if UnvalidatedDigest::new(&hash).is_degenerate() {
-        return Err(WebEidError::invalid_argument(
-            "Hash must not be a degenerate sentinel digest",
-        ));
-    }
     Ok(WebEidCommand::Sign {
         origin,
         certificate_der,
-        hash,
-        hash_function,
+        digest: WebEidDigest::parse(hash_function, &hash)?,
         lang: optional_lang(args),
     })
 }
@@ -663,26 +711,10 @@ pub fn authentication_signed_payload(
     challenge_nonce: &str,
     hash_function: WebEidHashFunction,
 ) -> Vec<u8> {
-    match hash_function {
-        WebEidHashFunction::Sha256 => {
-            let mut out = Vec::with_capacity(SHA256_BYTES * CONCATENATED_HASH_COUNT);
-            out.extend_from_slice(Sha256::of(origin.as_str().as_bytes()).as_bytes());
-            out.extend_from_slice(Sha256::of(challenge_nonce.as_bytes()).as_bytes());
-            out
-        }
-        WebEidHashFunction::Sha384 => {
-            let mut out = Vec::with_capacity(SHA384_BYTES * CONCATENATED_HASH_COUNT);
-            out.extend_from_slice(Sha384::of(origin.as_str().as_bytes()).as_bytes());
-            out.extend_from_slice(Sha384::of(challenge_nonce.as_bytes()).as_bytes());
-            out
-        }
-        WebEidHashFunction::Sha512 => {
-            let mut out = Vec::with_capacity(SHA512_BYTES * CONCATENATED_HASH_COUNT);
-            out.extend_from_slice(Sha512::of(origin.as_str().as_bytes()).as_bytes());
-            out.extend_from_slice(Sha512::of(challenge_nonce.as_bytes()).as_bytes());
-            out
-        }
-    }
+    let algorithm = hash_function.algorithm();
+    let origin_hash = algorithm.digest(origin.as_str().as_bytes());
+    let nonce_hash = algorithm.digest(challenge_nonce.as_bytes());
+    [origin_hash.as_bytes(), nonce_hash.as_bytes()].concat()
 }
 
 /// Build the Web eID `get-signing-certificate` response payload from `preview`.
@@ -766,8 +798,7 @@ where
 
     if let WebEidCommand::Sign {
         certificate_der,
-        hash,
-        hash_function,
+        digest,
         ..
     } = command
     {
@@ -776,12 +807,12 @@ where
                 "Inserted card does not match the requested signing certificate",
             ));
         }
-        if !key_profile.supports_signing(scheme, *hash_function) {
+        if !key_profile.supports_signing(scheme, digest.function()) {
             return Err(WebEidError::invalid_argument(
                 "Card key does not support the requested hash function",
             ));
         }
-        validate_sign_digest(key_profile, *hash_function, hash)?;
+        digest.validate_for(key_profile)?;
     }
 
     let holder_name = extract_holder_name(&cert);
@@ -840,11 +871,7 @@ where
         .map_err(|_| WebEidError::fatal("No supported identity card found in a reader"))?;
 
     let signed_payload = authentication_signed_payload(origin, challenge_nonce, hash_function);
-    let digest = match hash_function {
-        WebEidHashFunction::Sha256 => Sha256::of(&signed_payload).as_bytes().to_vec(),
-        WebEidHashFunction::Sha384 => Sha384::of(&signed_payload).as_bytes().to_vec(),
-        WebEidHashFunction::Sha512 => Sha512::of(&signed_payload).as_bytes().to_vec(),
-    };
+    let digest = WebEidDigest::checked(hash_function.algorithm().digest(&signed_payload))?;
 
     let card = backend
         .open_exclusive(&reader, ReaderAccessCap::PinSequence)
@@ -873,15 +900,7 @@ where
                     transport.authentication_key(sign_scheme)
                 }
             };
-            sign_and_verify_digest(
-                key,
-                preview.scheme,
-                preview.key_profile,
-                hash_function,
-                &digest,
-                &cert,
-            )
-            .map(Ok)
+            sign_and_verify_digest(key, preview.scheme, preview.key_profile, &digest, &cert).map(Ok)
         })
         .map_err(|_| WebEidError::fatal("Could not open smart card session"))??;
 
@@ -908,13 +927,13 @@ where
 pub fn execute_sign<B>(
     backend: &B,
     preview: &WebEidCardPreview,
-    hash: &[u8],
-    hash_function: WebEidHashFunction,
+    digest: &WebEidDigest,
     pin: Pin2,
 ) -> Result<WebEidExecutionOutcome, WebEidError>
 where
     B: CardOpsBackend,
 {
+    let hash_function = digest.function();
     if !preview
         .key_profile
         .supports_signing(preview.scheme, hash_function)
@@ -923,7 +942,7 @@ where
             "Card key does not support the requested hash function",
         ));
     }
-    validate_sign_digest(preview.key_profile, hash_function, hash)?;
+    digest.validate_for(preview.key_profile)?;
     let owned = OwnedCert::from_der(&preview.cert_der)
         .map_err(|_| WebEidError::fatal("Card certificate could not be parsed"))?;
     let cert = owned.view();
@@ -971,15 +990,7 @@ where
                 }
                 Err(QualifiedUnlockError::Verify(err)) => return Err(map_auth_error(err)),
             };
-            sign_and_verify_digest(
-                key,
-                preview.scheme,
-                preview.key_profile,
-                hash_function,
-                hash,
-                &cert,
-            )
-            .map(Ok)
+            sign_and_verify_digest(key, preview.scheme, preview.key_profile, digest, &cert).map(Ok)
         })
         .map_err(|_| WebEidError::fatal("Could not open smart card session"))??;
 
@@ -1167,8 +1178,7 @@ fn sign_and_verify_digest<T: CardTransport>(
     key: SigningKey<'_, T>,
     scheme: PinReferenceScheme,
     key_profile: WebEidKeyProfile,
-    hash_function: WebEidHashFunction,
-    digest: &[u8],
+    digest: &WebEidDigest,
     cert: &Certificate<'_>,
 ) -> Result<Vec<u8>, WebEidError> {
     match key_profile {
@@ -1177,10 +1187,8 @@ fn sign_and_verify_digest<T: CardTransport>(
                 .spki
                 .ec_public_key_point()
                 .ok_or_else(|| WebEidError::fatal("EC public key unavailable"))?;
-            match hash_function {
-                WebEidHashFunction::Sha256 => {
-                    let fixed = to_fixed::<SHA256_BYTES>(digest)?;
-                    let sha256 = Sha256::from_bytes(fixed);
+            match digest.0 {
+                DigestValue::Sha256(sha256) => {
                     let raw = key
                         .sign_prehashed_sha256_ecdsa(sha256)
                         .map_err(map_sign_error)?
@@ -1193,9 +1201,7 @@ fn sign_and_verify_digest<T: CardTransport>(
                     }
                     Ok(raw)
                 }
-                WebEidHashFunction::Sha384 => {
-                    let fixed = to_fixed::<SHA384_BYTES>(digest)?;
-                    let sha384 = Sha384::from_bytes(fixed);
+                DigestValue::Sha384(sha384) => {
                     let raw = key
                         .sign_prehashed_sha384_ecdsa(sha384)
                         .map_err(map_sign_error)?
@@ -1208,9 +1214,7 @@ fn sign_and_verify_digest<T: CardTransport>(
                     }
                     Ok(raw)
                 }
-                WebEidHashFunction::Sha512 => {
-                    let fixed = to_fixed::<SHA512_BYTES>(digest)?;
-                    let sha512 = Sha512::from_bytes(fixed);
+                DigestValue::Sha512(sha512) => {
                     let raw = key
                         .sign_prehashed_sha512_ecdsa(sha512)
                         .map_err(map_sign_error)?
@@ -1230,10 +1234,8 @@ fn sign_and_verify_digest<T: CardTransport>(
                 .spki
                 .ec_public_key_point()
                 .ok_or_else(|| WebEidError::fatal("EC public key unavailable"))?;
-            match hash_function {
-                WebEidHashFunction::Sha256 => {
-                    let fixed = to_fixed::<SHA256_BYTES>(digest)?;
-                    let sha256 = Sha256::from_bytes(fixed);
+            match digest.0 {
+                DigestValue::Sha256(sha256) => {
                     let raw = key
                         .sign_prehashed_sha256_ecdsa_p256(sha256)
                         .map_err(map_sign_error)?
@@ -1246,7 +1248,7 @@ fn sign_and_verify_digest<T: CardTransport>(
                     }
                     Ok(raw)
                 }
-                WebEidHashFunction::Sha384 | WebEidHashFunction::Sha512 => Err(
+                DigestValue::Sha384(_) | DigestValue::Sha512(_) => Err(
                     WebEidError::invalid_argument("P-256 supports SHA-256 digests only"),
                 ),
             }
@@ -1255,15 +1257,14 @@ fn sign_and_verify_digest<T: CardTransport>(
             let public = extract_rsa_public_key(&cert.spki.to_der())
                 .ok_or_else(|| WebEidError::fatal("RSA public key unavailable"))?;
             if scheme == PinReferenceScheme::Organizational
-                && hash_function != WebEidHashFunction::Sha256
+                && digest.function() != WebEidHashFunction::Sha256
             {
                 return Err(WebEidError::invalid_argument(
                     "Organizational card supports SHA-256 digests only",
                 ));
             }
-            let (raw, verified) = match hash_function {
-                WebEidHashFunction::Sha256 => {
-                    let sha256 = Sha256::from_bytes(to_fixed::<SHA256_BYTES>(digest)?);
+            let (raw, verified) = match digest.0 {
+                DigestValue::Sha256(sha256) => {
                     let raw = key
                         .sign_prehashed_sha256_rsa(sha256)
                         .map_err(map_sign_error)?
@@ -1276,8 +1277,7 @@ fn sign_and_verify_digest<T: CardTransport>(
                         .is_ok();
                     (raw, verified)
                 }
-                WebEidHashFunction::Sha384 => {
-                    let sha384 = Sha384::from_bytes(to_fixed::<SHA384_BYTES>(digest)?);
+                DigestValue::Sha384(sha384) => {
                     let raw = key
                         .sign_prehashed_sha384_rsa(sha384)
                         .map_err(map_sign_error)?
@@ -1290,8 +1290,7 @@ fn sign_and_verify_digest<T: CardTransport>(
                         .is_ok();
                     (raw, verified)
                 }
-                WebEidHashFunction::Sha512 => {
-                    let sha512 = Sha512::from_bytes(to_fixed::<SHA512_BYTES>(digest)?);
+                DigestValue::Sha512(sha512) => {
                     let raw = key
                         .sign_prehashed_sha512_rsa(sha512)
                         .map_err(map_sign_error)?
@@ -1311,39 +1310,6 @@ fn sign_and_verify_digest<T: CardTransport>(
             Ok(raw)
         }
     }
-}
-
-fn validate_sign_digest(
-    key_profile: WebEidKeyProfile,
-    hash_function: WebEidHashFunction,
-    hash: &[u8],
-) -> Result<(), WebEidError> {
-    if hash.len() != hash_function.digest_len() {
-        return Err(WebEidError::invalid_argument(
-            "Hash length does not match hashFunction",
-        ));
-    }
-    let unvalidated = UnvalidatedDigest::new(hash);
-    if unvalidated.is_degenerate() {
-        return Err(WebEidError::invalid_argument(
-            "Hash must not be a degenerate sentinel digest",
-        ));
-    }
-    if key_profile == WebEidKeyProfile::EcdsaP384 && hash_function == WebEidHashFunction::Sha512 {
-        let prehash = EcdsaPrehash::from_unvalidated(unvalidated).map_err(|_| {
-            WebEidError::invalid_argument("Hash must not be a degenerate sentinel digest")
-        })?;
-        P384PrehashInt::from_ecdsa_prehash(prehash).map_err(|_| {
-            WebEidError::invalid_argument("SHA-512 digest truncates to a degenerate P-384 prehash")
-        })?;
-    }
-    Ok(())
-}
-
-fn to_fixed<const N: usize>(slice: &[u8]) -> Result<[u8; N], WebEidError> {
-    slice
-        .try_into()
-        .map_err(|_| WebEidError::invalid_argument("Digest byte length mismatch"))
 }
 
 fn map_sign_error<E: fmt::Display>(_: SignError<E>) -> WebEidError {
@@ -1414,6 +1380,8 @@ fn extract_holder_name(cert: &Certificate<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use refineid_digest::{SHA256_LEN, SHA384_LEN, SHA512_LEN};
+    const CONCATENATED_HASH_COUNT: usize = 2;
     use crate::test_util::{TestResult, check, check_true};
 
     const VALID_ORIGIN: &str = "https://tara.ria.ee";
@@ -1550,16 +1518,16 @@ mod tests {
             authentication_signed_payload(&origin, VALID_NONCE, WebEidHashFunction::Sha384);
         check(
             &payload_384.len(),
-            &(SHA384_BYTES * CONCATENATED_HASH_COUNT),
+            &(SHA384_LEN * CONCATENATED_HASH_COUNT),
             "sha384 payload len",
         )?;
         check(
-            &payload_384[..SHA384_BYTES],
+            &payload_384[..SHA384_LEN],
             Sha384::of(VALID_ORIGIN.as_bytes()).as_bytes().as_slice(),
             "origin sha384 prefix",
         )?;
         check(
-            &payload_384[SHA384_BYTES..],
+            &payload_384[SHA384_LEN..],
             Sha384::of(VALID_NONCE.as_bytes()).as_bytes().as_slice(),
             "nonce sha384 suffix",
         )?;
@@ -1568,7 +1536,7 @@ mod tests {
             authentication_signed_payload(&origin, VALID_NONCE, WebEidHashFunction::Sha256);
         check(
             &payload_256.len(),
-            &(SHA256_BYTES * CONCATENATED_HASH_COUNT),
+            &(SHA256_LEN * CONCATENATED_HASH_COUNT),
             "sha256 payload len",
         )?;
         Ok(())
@@ -1655,15 +1623,44 @@ mod tests {
     }
 
     #[test]
+    fn sign_binds_declared_algorithm_to_digest_before_card_access() -> TestResult {
+        let bytes = Sha256::of(b"synthetic document");
+        for function in ["SHA-256", "SHA-384", "SHA-512", "SHA-224"] {
+            let request = json!({
+                "command": "sign",
+                "arguments": {
+                    "origin": VALID_ORIGIN,
+                    "certificate": refineid_doc_sign::base64::encode(b"synthetic-cert"),
+                    "hash": refineid_doc_sign::base64::encode(bytes.as_bytes()),
+                    "hashFunction": function,
+                }
+            });
+            match WebEidCommand::parse_value(&request) {
+                Ok(WebEidCommand::Sign { digest, .. }) if function == "SHA-256" => {
+                    check_true(
+                        digest.0 == DigestValue::Sha256(bytes),
+                        "preserve digest bytes",
+                    )?;
+                }
+                Err(err) if function != "SHA-256" => {
+                    check(&err.code, &ERR_INVALID_ARGUMENT, "mismatched hash function")?;
+                }
+                _ => return Err("wrong digest binding".into()),
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn sign_rejects_degenerate_and_p384_truncated_degenerate_digests_before_pin() -> TestResult {
         const NON_ZERO_TAIL: u8 = 0x5A;
         let cert_b64 = refineid_doc_sign::base64::encode(b"synthetic-cert");
 
-        let zero_sha256 = vec![0_u8; SHA256_BYTES];
-        let ones_sha256 = vec![u8::MAX; SHA256_BYTES];
-        let mut be_one_sha256 = vec![0_u8; SHA256_BYTES];
-        be_one_sha256[SHA256_BYTES - 1] = 1;
-        let mut le_one_sha256 = vec![0_u8; SHA256_BYTES];
+        let zero_sha256 = vec![0_u8; SHA256_LEN];
+        let ones_sha256 = vec![u8::MAX; SHA256_LEN];
+        let mut be_one_sha256 = vec![0_u8; SHA256_LEN];
+        be_one_sha256[SHA256_LEN - 1] = 1;
+        let mut le_one_sha256 = vec![0_u8; SHA256_LEN];
         le_one_sha256[0] = 1;
 
         for bad in [&zero_sha256, &ones_sha256, &be_one_sha256, &le_one_sha256] {
@@ -1685,25 +1682,19 @@ mod tests {
         // SHA-512 whose leftmost 48 bytes are all-zero (degenerate after P-384
         // truncation per NIST FIPS 186-5 section 6.4 step 3), while the full
         // 64-byte digest is non-degenerate for RSA.
-        let mut truncated_zero_sha512 = vec![0_u8; SHA512_BYTES];
-        truncated_zero_sha512[SHA384_BYTES] = NON_ZERO_TAIL;
-        let err = validate_sign_digest(
-            WebEidKeyProfile::EcdsaP384,
-            WebEidHashFunction::Sha512,
-            &truncated_zero_sha512,
-        )
-        .err()
-        .ok_or("expected P-384 truncated-zero rejection")?;
+        let mut truncated_zero_sha512 = vec![0_u8; SHA512_LEN];
+        truncated_zero_sha512[SHA384_LEN] = NON_ZERO_TAIL;
+        let checked = WebEidDigest::parse(WebEidHashFunction::Sha512, &truncated_zero_sha512)?;
+        let err = checked
+            .validate_for(WebEidKeyProfile::EcdsaP384)
+            .err()
+            .ok_or("expected P-384 truncated-zero rejection")?;
         check(
             &err.code,
             &ERR_INVALID_ARGUMENT,
             "P-384 truncated-zero code",
         )?;
-        validate_sign_digest(
-            WebEidKeyProfile::RsaPkcs1,
-            WebEidHashFunction::Sha512,
-            &truncated_zero_sha512,
-        )?;
+        checked.validate_for(WebEidKeyProfile::RsaPkcs1)?;
         Ok(())
     }
 }
