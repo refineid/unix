@@ -78,10 +78,21 @@ fn most(digits: Option<RangeInclusive<usize>>) -> usize {
     digits.map_or(0, |digits| *digits.end())
 }
 
+/// A replacement PIN is entered and confirmed.
+pub const PIN_CONFIRMATION_FIELDS: usize = 2;
+/// Activation code followed by the two PIN/confirmation pairs.
+pub const ACTIVATION_FIELDS: usize = 1 + PIN_CONFIRMATION_FIELDS + PIN_CONFIRMATION_FIELDS;
+/// Existing PIN or PUK followed by the new PIN and confirmation.
+pub const PIN_TASK_FIELDS: usize = 1 + PIN_CONFIRMATION_FIELDS;
+/// The instructions give a cause and a recovery action.
+pub const RECOVERY_LINES: usize = 2;
+/// Change and reset are supported for each of the two PINs.
+const PIN_TASK_COUNT: usize = 4;
+
 /// The most digits each activation field keeps: the activation PIN, the
 /// new PIN 1 twice, the new PIN 2 twice.
 #[must_use]
-pub fn activation_field_limits(state: &UiState) -> [usize; 5] {
+pub fn activation_field_limits(state: &UiState) -> [usize; ACTIVATION_FIELDS] {
     let pin1 = most(pin_digits(state, PinSlot::Pin1));
     let pin2 = most(pin_digits(state, PinSlot::Pin2));
     [*activation_digits().end(), pin1, pin1, pin2, pin2]
@@ -177,15 +188,47 @@ pub fn local_card_identity_key(state: &UiState) -> Option<String> {
     ))
 }
 
+/// One independently checkable part of the activation form.
+pub enum ActivationEntry<'a> {
+    /// The activation code.
+    Code(&'a str),
+    /// The basic PIN and its confirmation.
+    Basic(&'a str, &'a str),
+    /// The signing PIN and its confirmation.
+    Signing(&'a str, &'a str),
+}
+
+impl std::fmt::Debug for ActivationEntry<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("ActivationEntry([redacted])")
+    }
+}
+
+impl ActivationEntry<'_> {
+    /// Validate only the part that was edited without reading unrelated secrets.
+    #[must_use]
+    pub fn valid(self, state: &UiState) -> bool {
+        let (slot, pin, repeat) = match self {
+            Self::Code(code) => return fits(code, &activation_digits()),
+            Self::Basic(pin, repeat) => (PinSlot::Pin1, pin, repeat),
+            Self::Signing(pin, repeat) => (PinSlot::Pin2, pin, repeat),
+        };
+        fits_card(pin, pin_digits(state, slot).as_ref()) && pin == repeat
+    }
+}
+
 /// Whether the activation form is filled in: an activation PIN, and each
 /// new PIN typed twice alike within the card's lengths.
 #[must_use]
-pub fn activation_complete(state: &UiState, code: &str, pin1: [&str; 2], pin2: [&str; 2]) -> bool {
-    fits(code, &activation_digits())
-        && fits_card(pin1[0], pin_digits(state, PinSlot::Pin1).as_ref())
-        && pin1[0] == pin1[1]
-        && fits_card(pin2[0], pin_digits(state, PinSlot::Pin2).as_ref())
-        && pin2[0] == pin2[1]
+pub fn activation_complete(
+    state: &UiState,
+    code: &str,
+    pin1: [&str; PIN_CONFIRMATION_FIELDS],
+    pin2: [&str; PIN_CONFIRMATION_FIELDS],
+) -> bool {
+    ActivationEntry::Code(code).valid(state)
+        && ActivationEntry::Basic(pin1[0], pin1[1]).valid(state)
+        && ActivationEntry::Signing(pin2[0], pin2[1]).valid(state)
 }
 
 /// "Connect a card reader."
@@ -607,7 +650,7 @@ impl Recovery {
 
     /// The two sentences the PIN codes window opens with.
     #[must_use]
-    pub const fn sentences(self) -> [&'static str; 2] {
+    pub const fn sentences(self) -> [&'static str; RECOVERY_LINES] {
         match self {
             Self::ResetPin1 => [
                 "RefineID does not use Basic PIN 1 on the last attempt.",
@@ -692,7 +735,7 @@ pub enum PinTask {
 
 impl PinTask {
     /// Every task, in the order the window lists them.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; PIN_TASK_COUNT] = [
         Self::ChangePin1,
         Self::ChangePin2,
         Self::ResetPin1,
@@ -729,7 +772,7 @@ impl PinTask {
     /// PIN again. A PIN is called a PIN, by its FINEID name: there is no
     /// such thing as a "code" on the card.
     #[must_use]
-    pub const fn fields(self) -> [&'static str; 3] {
+    pub const fn fields(self) -> [&'static str; PIN_TASK_FIELDS] {
         match self {
             Self::ChangePin1 => [
                 "Current Basic PIN 1",
@@ -768,7 +811,7 @@ impl PinTask {
     /// lengths: the code presented, and the new PIN typed twice alike
     /// and differing from the current one.
     #[must_use]
-    pub fn complete(self, state: &UiState, entries: [&str; 3]) -> bool {
+    pub fn complete(self, state: &UiState, entries: [&str; PIN_TASK_FIELDS]) -> bool {
         let [presented, new, again] = entries;
         let new_digits = pin_digits(state, self.slot());
         let presented_fits = fits_card(presented, self.presented_digits(state).as_ref())
@@ -778,7 +821,7 @@ impl PinTask {
 
     /// The most digits each of the three fields keeps on the card in use.
     #[must_use]
-    pub fn field_limits(self, state: &UiState) -> [usize; 3] {
+    pub fn field_limits(self, state: &UiState) -> [usize; PIN_TASK_FIELDS] {
         let new = most(pin_digits(state, self.slot()));
         [most(self.presented_digits(state)), new, new]
     }
@@ -883,6 +926,9 @@ mod tests {
     use crate::model::{ManagedCard, PairedPhone};
 
     const HOLDER: &str = "Tormanen";
+
+    const FULL_RETRIES: u8 = 5;
+    const AFTER_ONE_FAILURE: u8 = FULL_RETRIES - 1;
 
     fn retries(count: u8) -> PinRetries {
         PinRetries::from_nibble(count).expect("retry nibble")
@@ -1069,14 +1115,14 @@ mod tests {
     #[test]
     fn the_attempts_row_lists_only_counters_below_full() {
         let mut state = local_card_state();
-        state.pin1_status = Some(PinStatus::Remaining(retries(5)));
+        state.pin1_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
         state.pin2_status = Some(PinStatus::Verified);
-        state.puk_status = Some(PinStatus::Remaining(retries(5)));
+        state.puk_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
         assert!(attempts_below_full(&state).is_empty());
         assert_eq!(Recovery::derive(&state), None);
         assert_eq!(Recovery::tasks_for(&state), &PinTask::ALL);
 
-        state.pin2_status = Some(PinStatus::Remaining(retries(4)));
+        state.pin2_status = Some(PinStatus::Remaining(retries(AFTER_ONE_FAILURE)));
         assert_eq!(
             attempts_below_full(&state),
             vec![AttemptsEntry {
@@ -1092,11 +1138,11 @@ mod tests {
         let mut state = local_card_state();
         state.pin1_status = Some(PinStatus::Verified);
         state.pin2_status = Some(PinStatus::Remaining(retries(1)));
-        state.puk_status = Some(PinStatus::Remaining(retries(5)));
+        state.puk_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
         assert_eq!(Recovery::derive(&state), Some(Recovery::ResetPin2));
         state.puk_status = Some(PinStatus::NoInfo);
         assert_eq!(Recovery::derive(&state), Some(Recovery::ResetPin2));
-        state.pin2_status = Some(PinStatus::Remaining(retries(5)));
+        state.pin2_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
         assert_eq!(Recovery::derive(&state), None);
     }
 
@@ -1104,8 +1150,8 @@ mod tests {
     fn a_counter_below_the_floor_names_the_way_back() {
         let mut state = local_card_state();
         state.pin1_status = Some(PinStatus::Remaining(retries(1)));
-        state.pin2_status = Some(PinStatus::Remaining(retries(5)));
-        state.puk_status = Some(PinStatus::Remaining(retries(5)));
+        state.pin2_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
+        state.puk_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
         let recovery = Recovery::derive(&state);
         assert_eq!(recovery, Some(Recovery::ResetPin1));
         assert_eq!(
@@ -1142,9 +1188,9 @@ mod tests {
     fn a_pin_at_no_tries_left_or_blocked_opens_on_its_reset() {
         for status in [PinStatus::Remaining(retries(NO_TRIES)), PinStatus::Locked] {
             let mut state = local_card_state();
-            state.pin1_status = Some(PinStatus::Remaining(retries(5)));
+            state.pin1_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
             state.pin2_status = Some(status);
-            state.puk_status = Some(PinStatus::Remaining(retries(5)));
+            state.puk_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
             let recovery = Recovery::derive(&state);
             assert_eq!(recovery, Some(Recovery::ResetPin2));
             assert_eq!(
@@ -1170,7 +1216,7 @@ mod tests {
     fn a_puk_at_no_tries_left_or_blocked_still_offers_the_reset() {
         for status in [PinStatus::Remaining(retries(NO_TRIES)), PinStatus::Locked] {
             let mut state = local_card_state();
-            state.pin1_status = Some(PinStatus::Remaining(retries(5)));
+            state.pin1_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
             state.pin2_status = Some(PinStatus::Locked);
             state.puk_status = Some(status);
             let recovery = Recovery::derive(&state);
@@ -1182,7 +1228,7 @@ mod tests {
                 below_floor: true
             }));
 
-            state.pin2_status = Some(PinStatus::Remaining(retries(5)));
+            state.pin2_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
             assert_eq!(Recovery::derive(&state), None);
             assert_eq!(Recovery::tasks_for(&state), &PinTask::ALL);
             assert!(PinTask::ResetPin1.available(&state));
@@ -1222,7 +1268,7 @@ mod tests {
             ["3842", "3842"],
             ["384251", "384251"]
         ));
-        assert_eq!(digits_only("27a19 46", 4), "2719");
+        assert_eq!(digits_only("27a19 46", "2719".len()), "2719");
     }
 
     #[test]
@@ -1274,8 +1320,8 @@ mod tests {
             pin1_status: Some(PinStatus::Remaining(retries(1))),
             ..UiState::default()
         };
-        state.puk_status = Some(PinStatus::Remaining(retries(5)));
-        state.pin2_status = Some(PinStatus::Remaining(retries(5)));
+        state.puk_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
+        state.pin2_status = Some(PinStatus::Remaining(retries(FULL_RETRIES)));
         assert_eq!(Recovery::derive(&state), None);
         assert!(attempts_below_full(&state).is_empty());
     }

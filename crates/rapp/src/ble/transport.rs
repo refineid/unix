@@ -295,7 +295,13 @@ mod tests {
     #[test]
     fn a_close_inside_a_frame_fails() {
         let long = b"frame".repeat(LONG_FRAME_REPEAT);
-        let mut steps: Vec<Step> = indications(&long).into_iter().take(2).collect();
+        let mut fragments = segment(&long, capacity()).unwrap().into_iter();
+        let first = fragments.next().expect("first fragment");
+        assert!(fragments.next().is_some(), "the frame must be incomplete");
+        let mut steps = vec![
+            Step::Peer(fixtures::indication(CHANNEL_VALUE, &first)),
+            Step::Sent(att::handle_value_confirmation()),
+        ];
         steps.push(Step::Close);
         let mut transport = opened(steps).unwrap();
         assert_eq!(transport.receive_frame(), Err(TransportError::Failed));

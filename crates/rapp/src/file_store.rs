@@ -219,15 +219,10 @@ const MAX_TEMP_ATTEMPTS: usize = 8;
 /// renaming the temporary file.
 pub(crate) fn write_atomically(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
     write_atomically_with_suffix(path, bytes, mode, |_| {
-        let mut nonce = [0_u8; 8];
+        let mut nonce = [0_u8; size_of::<u64>()];
         getrandom::fill(&mut nonce)
             .map_err(|_| std::io::Error::other("random temporary suffix unavailable"))?;
-        let mut suffix = String::with_capacity(nonce.len().saturating_mul(2));
-        for byte in nonce {
-            use core::fmt::Write as _;
-            let _ = write!(suffix, "{byte:02x}");
-        }
-        Ok(suffix)
+        Ok(format!("{:016x}", u64::from_be_bytes(nonce)))
     })
 }
 
@@ -454,7 +449,7 @@ mod tests {
     /// The mode of the store's directory.
     const DIRECTORY_MODE: u32 = 0o700;
     /// The mode of each record file.
-    const FILE_MODE: u32 = 0o600;
+    const OWNER_READ_WRITE: u32 = 0o600;
     /// How far apart the recency test stamps its record files: wider
     /// than any filesystem timestamp tick.
     const STAMP_GAP_SECS: u64 = 3_600;
@@ -562,7 +557,7 @@ mod tests {
         assert_eq!(directory_mode & PERMISSION_BITS, DIRECTORY_MODE);
         for entry in std::fs::read_dir(&directory).unwrap() {
             let mode = entry.unwrap().metadata().unwrap().permissions().mode();
-            assert_eq!(mode & PERMISSION_BITS, FILE_MODE);
+            assert_eq!(mode & PERMISSION_BITS, OWNER_READ_WRITE);
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }
@@ -646,8 +641,8 @@ mod tests {
             .unwrap()
             .permissions()
             .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
+            & PERMISSION_BITS;
+        assert_eq!(mode, OWNER_READ_WRITE);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -662,7 +657,7 @@ mod tests {
         let exact_candidate = directory.join(format!(".record.json.{TEMPORARY_EXTENSION}.{pid}.0"));
         std::os::unix::fs::symlink(&victim, &exact_candidate).unwrap();
 
-        super::write_atomically_with_suffix(&target, b"fresh", FILE_MODE, |attempt| {
+        super::write_atomically_with_suffix(&target, b"fresh", OWNER_READ_WRITE, |attempt| {
             Ok(attempt.to_string())
         })
         .unwrap();
@@ -689,11 +684,16 @@ mod tests {
 
     #[test]
     fn a_refused_write_leaves_what_the_disk_holds() {
+        const READ_ONLY_DIRECTORY: u32 = 0o500;
         let directory = scratch();
         let pair_id = PairId::from_array(FIRST);
         let mut store = FilePairingStore::open(&directory).unwrap();
         store.insert(record(pair_id)).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o500)).unwrap();
+        std::fs::set_permissions(
+            &directory,
+            std::fs::Permissions::from_mode(READ_ONLY_DIRECTORY),
+        )
+        .unwrap();
         assert_eq!(
             store.update(pair_id, &mut Some),
             Err(StoreError::WriteRefused)
@@ -702,7 +702,8 @@ mod tests {
             store.get(pair_id).unwrap().state(),
             PairingState::PairedDisconnected
         );
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(DIRECTORY_MODE))
+            .unwrap();
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

@@ -167,8 +167,17 @@ mod tests {
         // Bumping BROWSER_UA without bumping BROWSER_UA_SET_ON
         // would let stale entries linger; pin the shape so the
         // pair stays coupled.
-        assert_eq!(BROWSER_UA_SET_ON.len(), 10_usize);
-        assert_eq!(BROWSER_UA_SET_ON.get(4..5), Some("-"));
-        assert_eq!(BROWSER_UA_SET_ON.get(7..8), Some("-"));
+        let template = "YYYY-MM-DD";
+        assert_eq!(BROWSER_UA_SET_ON.len(), template.len());
+        assert!(
+            BROWSER_UA_SET_ON
+                .bytes()
+                .zip(template.bytes())
+                .all(|(byte, expected)| if expected == b'-' {
+                    byte == expected
+                } else {
+                    byte.is_ascii_digit()
+                })
+        );
     }
 }

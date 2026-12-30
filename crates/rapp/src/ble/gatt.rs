@@ -8,7 +8,7 @@
 //! v5.4, Vol 3, Part G, section 4.3.1), Discover All Primary Services
 //! (section 4.4.1), Discover All Characteristics of the RAPP service
 //! (section 4.6.1), Discover All Characteristic Descriptors of the
-//! Channel Characteristic (section 4.7.1), and the write of `0x0002` to
+//! Channel Characteristic (section 4.7.1), and enabling indications through
 //! its CCCD (section 4.12.3). One request is outstanding at a time, each
 //! bounded by the ATT transaction timeout (Vol 3, Part F, section 3.3.3).
 //!
@@ -113,9 +113,7 @@ impl From<BearerError> for GattError {
 ///
 /// The Channel Characteristic must declare Write and Indicate and the
 /// Bootstrap Characteristic Read (section 5.1); either may also declare
-/// Extended Properties, which iOS adds by itself (observed: iOS declares
-/// the channel `0xa8`, Android `0x28`). Any other property bit is
-/// refused.
+/// Extended Properties, which iOS adds by itself. Reject all other property bits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RappService {
     channel_value: AttHandle,

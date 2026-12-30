@@ -59,12 +59,7 @@ pub fn forget(directory: &Path, pair_id: PairId) {
 }
 
 fn path_for(directory: &Path, pair_id: PairId) -> PathBuf {
-    let mut name = String::with_capacity(pair_id.as_bytes().len() * 2);
-    for byte in pair_id.as_bytes() {
-        use core::fmt::Write as _;
-        let _ = write!(name, "{byte:02x}");
-    }
-    directory.join(name).with_extension(ADDRESSES_EXTENSION)
+    crate::file_store::path_for(directory, pair_id).with_extension(ADDRESSES_EXTENSION)
 }
 
 #[cfg(test)]
@@ -78,8 +73,26 @@ mod tests {
     use super::{forget, remember, remembered};
     use crate::ids::PairId;
 
+    // TEST-NET-1 (RFC 5737 section 3), in first-seen order.
+    const HISTORY: &[Ipv4Addr] = &[
+        Ipv4Addr::new(192, 0, 2, 1),
+        Ipv4Addr::new(192, 0, 2, 2),
+        Ipv4Addr::new(192, 0, 2, 3),
+        Ipv4Addr::new(192, 0, 2, 4),
+        Ipv4Addr::new(192, 0, 2, 5),
+    ];
+    const REVISITED: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 4);
+    const EXPECTED_RECENT: &[Ipv4Addr] = &[
+        Ipv4Addr::new(192, 0, 2, 4),
+        Ipv4Addr::new(192, 0, 2, 5),
+        Ipv4Addr::new(192, 0, 2, 3),
+    ];
+    const TEST_PEER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 42);
+    const PERMISSION_BITS: u32 = 0o777;
+    const OWNER_READ_WRITE: u32 = 0o600;
+
     fn scratch() -> std::path::PathBuf {
-        let mut name = [0u8; 8];
+        let mut name = [0u8; size_of::<u64>()];
         getrandom::fill(&mut name).unwrap();
         let suffix: String = name.iter().map(|b| format!("{b:02x}")).collect();
         let directory = std::env::temp_dir().join(format!("refineid-rapp-addresses-{suffix}"));
@@ -90,20 +103,13 @@ mod tests {
     #[test]
     fn the_latest_address_comes_first_and_the_list_stays_short() {
         let directory = scratch();
-        let pair_id = PairId::from_array([7; 16]);
+        let pair_id = PairId::from_array(*b"synthetic-pair-7");
         assert!(remembered(&directory, pair_id).is_empty());
-        for last in 1..=5u8 {
-            remember(&directory, pair_id, Ipv4Addr::new(192, 0, 2, last));
+        for &address in HISTORY {
+            remember(&directory, pair_id, address);
         }
-        remember(&directory, pair_id, Ipv4Addr::new(192, 0, 2, 4));
-        assert_eq!(
-            remembered(&directory, pair_id),
-            vec![
-                Ipv4Addr::new(192, 0, 2, 4),
-                Ipv4Addr::new(192, 0, 2, 5),
-                Ipv4Addr::new(192, 0, 2, 3),
-            ]
-        );
+        remember(&directory, pair_id, REVISITED);
+        assert_eq!(remembered(&directory, pair_id), EXPECTED_RECENT);
         forget(&directory, pair_id);
         assert!(remembered(&directory, pair_id).is_empty());
         std::fs::remove_dir_all(&directory).unwrap();
@@ -114,10 +120,10 @@ mod tests {
         let directory = scratch();
         remember(
             &directory,
-            PairId::from_array([1; 16]),
-            Ipv4Addr::new(192, 0, 2, 1),
+            PairId::from_array(*b"synthetic-pair-1"),
+            TEST_PEER,
         );
-        assert!(remembered(&directory, PairId::from_array([2; 16])).is_empty());
+        assert!(remembered(&directory, PairId::from_array(*b"synthetic-pair-2")).is_empty());
         std::fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -126,26 +132,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let directory = scratch();
-        let pair_id = PairId::from_array([9; 16]);
+        let pair_id = PairId::from_array(*b"synthetic-pair-9");
         let victim = directory.join("victim.txt");
         std::fs::write(&victim, b"untouched").unwrap();
         let planted = super::path_for(&directory, pair_id).with_extension("tmp");
         std::os::unix::fs::symlink(&victim, &planted).unwrap();
 
-        remember(&directory, pair_id, Ipv4Addr::new(192, 0, 2, 42));
+        remember(&directory, pair_id, TEST_PEER);
 
         assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
         assert!(std::fs::symlink_metadata(&planted).is_ok());
-        assert_eq!(
-            remembered(&directory, pair_id),
-            vec![Ipv4Addr::new(192, 0, 2, 42)]
-        );
+        assert_eq!(remembered(&directory, pair_id), vec![TEST_PEER]);
         let mode = std::fs::metadata(super::path_for(&directory, pair_id))
             .unwrap()
             .permissions()
             .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
+            & PERMISSION_BITS;
+        assert_eq!(mode, OWNER_READ_WRITE);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

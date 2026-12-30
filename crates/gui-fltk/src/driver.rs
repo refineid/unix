@@ -42,8 +42,8 @@ use refineid_gui_core::driver::UiDriver;
 use refineid_gui_core::error::GuiCoreError;
 use refineid_gui_core::model::{CanRequest, GuiCan, GuiSecret, SignFormat, UiState, UserIntent};
 use refineid_gui_core::window::{
-    self, IdentityLine, PinCodesButtonTone, PinTask, Recovery, WindowContent, activation_complete,
-    digits_only,
+    self, ACTIVATION_FIELDS, IdentityLine, PIN_TASK_FIELDS, PinCodesButtonTone, PinTask,
+    RECOVERY_LINES, Recovery, WindowContent, activation_complete, digits_only,
 };
 use refineid_pace::CAN_DIGITS;
 use refineid_pkcs15::ChipSerial;
@@ -119,12 +119,8 @@ const ATTEMPTS_LABEL_WIDTH: i32 = 110;
 const ATTEMPTS_TEXT_X: i32 = 120;
 /// Approximate pixel width per character in the attempts-left row.
 const ATTEMPT_CHAR_WIDTH: i32 = 8;
-/// Number of credential fields in card activation (code, PIN1 x2, PIN2 x2).
-const ACTIVATION_FIELDS: usize = 5;
-const ACTIVATION_FIELDS_I32: i32 = 5;
-/// Number of credential fields in a PIN Codes task (current/PUK, new, confirm).
-const PIN_TASK_FIELDS: usize = 3;
-const PIN_TASK_FIELDS_I32: i32 = 3;
+const ACTIVATION_FIELDS_I32: i32 = ACTIVATION_FIELDS as i32;
+const PIN_TASK_FIELDS_I32: i32 = PIN_TASK_FIELDS as i32;
 /// Maximum UTF-8 byte length of a single Unicode scalar value.
 const UTF8_CHAR_MAX_BYTES: usize = 4;
 /// What a typed character of a secret code shows until it is revealed.
@@ -162,6 +158,8 @@ const KEY_TOOTH_X: i32 = 14;
 const KEY_TOOTH_END: i32 = 7;
 /// The height of one line of text, of a field and of a button.
 const LINE: i32 = 26;
+/// Height reserved for a wrapped instruction or error.
+const WRAPPED_LINE_HEIGHT: i32 = LINE + LINE;
 const FIELD: i32 = 30;
 /// The width of a form row's name.
 const LABEL_WIDTH: i32 = 170;
@@ -193,7 +191,7 @@ const PANEL_BG: Color = Color::from_rgb(252, 252, 253);
 /// Corner radius of rounded panels (`10` on macOS).
 const CORNER_RADIUS: i32 = 10;
 /// The keys that would move a code input's cursor off the end.
-const CURSOR_KEYS: [Key; 8] = [
+const CURSOR_KEYS: &[Key] = &[
     Key::Left,
     Key::Right,
     Key::Up,
@@ -635,7 +633,9 @@ fn draw_code_boxes(
         };
         draw::draw_rect_with_color(x, y, CODE_BOX_SIZE, CODE_BOX_SIZE, border);
         if next || refused {
-            draw::draw_rect_with_color(x + 1, y + 1, CODE_BOX_SIZE - 2, CODE_BOX_SIZE - 2, border);
+            const BORDER_INSET: i32 = 1;
+            let inside = CODE_BOX_SIZE - BORDER_INSET - BORDER_INSET;
+            draw::draw_rect_with_color(x + BORDER_INSET, y + BORDER_INSET, inside, inside, border);
         }
         if hidden {
             if index < typed_len {
@@ -725,12 +725,20 @@ fn draw_keys(button: &mut Button) {
     draw::set_line_style(draw::LineStyle::Solid, 0);
 }
 
+#[derive(Clone, Copy, Default)]
+struct ActivationChecks {
+    code: bool,
+    basic: bool,
+    signing: bool,
+}
+
 /// The activation form's fields.
 #[derive(Clone)]
 struct ActivationFields {
     section: Group,
     heading: Frame,
     inputs: [SecretInput; ACTIVATION_FIELDS],
+    checks: Rc<Cell<ActivationChecks>>,
     button: Button,
 }
 
@@ -750,7 +758,7 @@ struct Pin2Prompt {
 struct PinCodes {
     window: Window,
     column: Flex,
-    recovery: [Frame; 2],
+    recovery: [Frame; RECOVERY_LINES],
     tasks: Group,
     task_buttons: Vec<(PinTask, RadioButton)>,
     form: Group,
@@ -973,12 +981,18 @@ impl FltkDriver {
         column.fixed(&pin2_notice, DROP_HEIGHT);
 
         // The pairing prompt.
-        let prompt = section(LINE * 2 + GAP + CODE_BOX_SIZE);
-        line_frame(0, 0, CONTENT_WIDTH, LINE * 2, window::PAIRING_PROMPT);
+        let prompt = section(WRAPPED_LINE_HEIGHT + GAP + CODE_BOX_SIZE);
+        line_frame(
+            0,
+            0,
+            CONTENT_WIDTH,
+            WRAPPED_LINE_HEIGHT,
+            window::PAIRING_PROMPT,
+        );
         let pairing_refused = Rc::new(RefCell::new(false));
         let pairing_input = code_input(
             0,
-            LINE * 2 + GAP,
+            WRAPPED_LINE_HEIGHT + GAP,
             PAIRING_CODE_LENGTH,
             PAIRING_CODE_GROUP_SIZE,
             &pairing_refused,
@@ -1036,6 +1050,7 @@ impl FltkDriver {
             heading,
             inputs,
             button: activate,
+            checks: Rc::default(),
         };
 
         // The drop area: rounded bordered panel matching macOS `StatusDocumentSection`.
@@ -1213,31 +1228,49 @@ impl FltkDriver {
             let fields = activation.inputs.clone();
             let mut button = activation.button.clone();
             set_active(&mut button, false);
-            for mut input in activation.inputs.clone() {
-                let fields = fields.clone();
+            let [code, basic, basic_again, signing, signing_again] = fields.clone();
+            for (mut input, partner) in [
+                (code, None),
+                (basic.clone(), Some((basic_again.clone(), false))),
+                (basic_again, Some((basic, false))),
+                (signing.clone(), Some((signing_again.clone(), true))),
+                (signing_again, Some((signing, true))),
+            ] {
+                let checks = Rc::clone(&activation.checks);
                 let mut button = button.clone();
                 let memory = Rc::clone(&self.memory);
                 input.set_callback(move |input| {
+                    use window::ActivationEntry;
                     keep_pin_digits(input);
-                    let text = fields.each_ref().map(|field| Zeroizing::new(field.value()));
-                    set_active(
-                        &mut button,
-                        activation_complete(
-                            &memory.borrow().last,
-                            &text[0],
-                            [&text[1], &text[2]],
-                            [&text[3], &text[4]],
-                        ),
-                    );
+                    let value = Zeroizing::new(input.value());
+                    let mut valid = checks.get();
+                    let state = &memory.borrow().last;
+                    match &partner {
+                        None => valid.code = ActivationEntry::Code(&value).valid(state),
+                        Some((field, signing)) => {
+                            let other = Zeroizing::new(field.value());
+                            if *signing {
+                                valid.signing =
+                                    ActivationEntry::Signing(&value, &other).valid(state);
+                            } else {
+                                valid.basic = ActivationEntry::Basic(&value, &other).valid(state);
+                            }
+                        }
+                    }
+                    checks.set(valid);
+                    set_active(&mut button, valid.code && valid.basic && valid.signing);
                 });
             }
+            let checks = Rc::clone(&activation.checks);
             let c = Arc::clone(controller);
             let memory = Rc::clone(&self.memory);
-            button.set_callback(move |_| {
+            button.set_callback(move |button| {
                 let state = memory.borrow().last.clone();
                 if state.busy {
                     return;
                 }
+                checks.set(ActivationChecks::default());
+                set_active(button, false);
                 let mut fields = fields.clone();
                 let [code, p1, p1_confirm, p2, p2_confirm] =
                     fields.each_ref().map(|field| Zeroizing::new(field.value()));
@@ -1630,16 +1663,16 @@ fn build_pin_codes() -> PinCodes {
     let labels = rows.clone().map(|(label, _)| label);
     let inputs = rows.map(|(_, input)| input);
     let action = primary_button(
-        CONTENT_WIDTH - 2 * BUTTON_WIDTH,
+        CONTENT_WIDTH - BUTTON_WIDTH - BUTTON_WIDTH,
         y,
         PinTask::ChangePin1.action(),
     );
     form.end();
     column.fixed(&form, form_height);
-    let mut error = Frame::new(0, 0, CONTENT_WIDTH, LINE * 2, None);
+    let mut error = Frame::new(0, 0, CONTENT_WIDTH, WRAPPED_LINE_HEIGHT, None);
     error.set_align(Align::Left | Align::Inside | Align::Wrap);
     error.set_label_color(ERROR);
-    column.fixed(&error, LINE * 2);
+    column.fixed(&error, WRAPPED_LINE_HEIGHT);
     Frame::default();
     let attempts = section(LINE);
     let mut attempts_label = line_frame(0, 0, ATTEMPTS_LABEL_WIDTH, LINE, window::ATTEMPTS_LEFT);
@@ -1970,6 +2003,8 @@ impl UiDriver for FltkDriver {
             let activation_card_changed = memory.activation_card_key != current_key;
             if activation_card_changed {
                 memory.activation_card_key = current_key;
+                widgets.activation.checks.set(ActivationChecks::default());
+                set_active(&mut widgets.activation.button, false);
                 for input in &mut widgets.activation.inputs {
                     input.set_value("");
                 }
@@ -1991,6 +2026,8 @@ impl UiDriver for FltkDriver {
             }
         } else {
             memory.activation_card_key = None;
+            widgets.activation.checks.set(ActivationChecks::default());
+            set_active(&mut widgets.activation.button, false);
             for input in &mut widgets.activation.inputs {
                 input.set_value("");
             }
@@ -2232,11 +2269,12 @@ mod tests {
 
     #[test]
     fn the_boxes_sit_in_clusters() {
-        assert_eq!(code_box_offset(0, 2), 0);
-        assert_eq!(code_box_offset(1, 2), CODE_BOX_SIZE + CODE_BOX_SPACING);
+        const PAIR: usize = 2;
+        assert_eq!(code_box_offset(0, PAIR), 0);
+        assert_eq!(code_box_offset(1, PAIR), CODE_BOX_SIZE + CODE_BOX_SPACING);
         assert_eq!(
-            code_box_offset(2, 2),
-            2 * CODE_BOX_SIZE + CODE_BOX_SPACING + CODE_GROUP_GAP
+            code_box_offset(PAIR, PAIR),
+            CODE_BOX_SIZE + CODE_BOX_SPACING + CODE_BOX_SIZE + CODE_GROUP_GAP
         );
         assert_eq!(
             code_boxes_width(PAIRING_CODE_LENGTH, PAIRING_CODE_GROUP_SIZE),

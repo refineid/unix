@@ -271,11 +271,11 @@ mod tests {
     use super::*;
     use crate::test_util::{TestResult, check};
 
-    const PAIR_ID: [u8; 16] = *b"synthetic-pair-1";
+    const PAIR_ID: PairId = PairId::from_array(*b"synthetic-pair-1");
 
     fn phone(state: PairingState, profiles: Vec<ProfileName>) -> PairSummary {
         PairSummary {
-            pair_id: PairId::from_array(PAIR_ID),
+            pair_id: PAIR_ID,
             peer_display_name: "Alpha Phone".to_owned(),
             peer_platform: "iOS".to_owned(),
             granted_profiles: profiles,

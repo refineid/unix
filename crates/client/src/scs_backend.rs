@@ -1441,6 +1441,8 @@ mod tests {
 
     #[test]
     fn origin_sanitization_removes_dangerous_characters_and_bounds_length() -> TestResult {
+        const CSI_ORIGIN: &str = "https://example.com\u{009B}1A";
+        const BIDI_ORIGIN: &str = "https://example.com\u{202E}txt.exe\u{202C}";
         check(
             &sanitize_origin("https://example.com"),
             &"https://example.com".to_owned(),
@@ -1452,19 +1454,22 @@ mod tests {
             "tabs and newlines",
         )?;
         check(
-            &sanitize_origin("https://example.com\u{009B}1A"),
+            &sanitize_origin(CSI_ORIGIN),
             &"https://example.com?1A".to_owned(),
             "C1 CSI",
         )?;
         check(
-            &sanitize_origin("https://example.com\u{202E}txt.exe\u{202C}"),
+            &sanitize_origin(BIDI_ORIGIN),
             &"https://example.com?txt.exe?".to_owned(),
             "bidi overrides",
         )?;
-        let long_origin = format!("https://{}.example.com", "a".repeat(120));
+        let long_origin = format!(
+            "https://{}.example.com",
+            "a".repeat(MAX_ORIGIN_DISPLAY_CHARACTERS)
+        );
         let sanitized = sanitize_origin(&long_origin);
         check_true(
-            sanitized.len() <= MAX_ORIGIN_DISPLAY_CHARACTERS + 3,
+            sanitized.chars().count() == MAX_ORIGIN_DISPLAY_CHARACTERS + "...".len(),
             "bounded length",
         )?;
         check_true(sanitized.ends_with("..."), "ends with ellipsis")
@@ -1472,8 +1477,10 @@ mod tests {
 
     #[test]
     fn rate_limiter_enforces_window_cap_and_refusal_cooldown() -> TestResult {
-        let limiter =
-            ScsPromptRateLimiter::with_bounds(Duration::from_secs(60), 3, Duration::from_secs(10));
+        const WINDOW: Duration = Duration::from_mins(1);
+        const MAX_PROMPTS: usize = 3;
+        const COOLDOWN: Duration = Duration::from_secs(10);
+        let limiter = ScsPromptRateLimiter::with_bounds(WINDOW, MAX_PROMPTS, COOLDOWN);
         let now = Instant::now();
 
         check_true(
@@ -1510,8 +1517,10 @@ mod tests {
         )?;
 
         limiter.record_refusal(Some("https://b.example"), now);
-        let in_cooldown = limiter
-            .check_and_record_prompt(Some("https://b.example"), now + Duration::from_secs(5));
+        let in_cooldown = limiter.check_and_record_prompt(
+            Some("https://b.example"),
+            now + COOLDOWN - Duration::from_secs(1),
+        );
         check(
             &in_cooldown,
             &Err("signature prompt is cooling down after a cancelled or refused PIN"),
@@ -1520,7 +1529,10 @@ mod tests {
 
         check_true(
             limiter
-                .check_and_record_prompt(Some("https://b.example"), now + Duration::from_secs(11))
+                .check_and_record_prompt(
+                    Some("https://b.example"),
+                    now + COOLDOWN + Duration::from_secs(1),
+                )
                 .is_ok(),
             "after cooldown",
         )
@@ -1528,8 +1540,9 @@ mod tests {
 
     #[test]
     fn wrong_pin_returns_constant_refusal_string() -> TestResult {
+        const REMAINING_ATTEMPTS: u8 = 3;
         let (prompt, calls) = answering_prompt();
-        let card = SyntheticCard::with_wrong_pin(3)?.with_p384_cert();
+        let card = SyntheticCard::with_wrong_pin(REMAINING_ATTEMPTS)?.with_p384_cert();
         let backend = ScsBackend::with_prompt(SyntheticBackend::one_reader(true, card), prompt);
         let response = dispatch_sign(
             &backend,

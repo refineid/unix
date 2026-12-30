@@ -100,7 +100,7 @@ use crate::user_agent;
 /// All six FINEID certificate slots in directory order, including the
 /// on-card issuing intermediate CA (`EF.4336`) read as memory-only
 /// chain-walk path material.
-const ALL_CERT_SLOTS: [CertSlot; 6] = [
+const ALL_CERT_SLOTS: &[CertSlot] = &[
     CertSlot::Authentication,
     CertSlot::Signature,
     CertSlot::AuthenticationAlt,
@@ -257,7 +257,7 @@ pub struct CertReport {
     /// Leaf EF file identifier discovered via ISO/IEC 7816-15
     /// (`EF.DIR -> EF.ODF -> EF.CDF`) when the certificate was not
     /// read from a fixed FINEID slot file identifier.
-    pub discovered_fid: Option<[u8; 2]>,
+    pub discovered_fid: Option<refineid_apdu::FileId>,
     /// Common Name attribute from the cert's subject DN per
     /// RFC 5280 §4.1.2.6. `None` if absent / unparseable.
     pub subject_cn: Option<CommonName>,
@@ -586,7 +586,7 @@ struct SlotDer {
     /// Logical certificate slot.
     slot: CertSlot,
     /// Leaf EF file identifier discovered via ISO/IEC 7816-15, if any.
-    discovered_fid: Option<[u8; 2]>,
+    discovered_fid: Option<refineid_apdu::FileId>,
     /// Raw certificate DER bytes.
     der: UnvalidatedCertificate,
 }
@@ -840,7 +840,7 @@ where
             Ok((der, profile)) => {
                 slot_ders.push(SlotDer {
                     slot: CertSlot::Authentication,
-                    discovered_fid: Some(*profile.auth_cert_path().file().as_bytes()),
+                    discovered_fid: Some(profile.auth_cert_path().file()),
                     der,
                 });
             }
@@ -852,7 +852,7 @@ where
                 qualified_aid = Some(profile.application_aid().clone());
                 slot_ders.push(SlotDer {
                     slot: CertSlot::Signature,
-                    discovered_fid: Some(*profile.sign_cert_path().file().as_bytes()),
+                    discovered_fid: Some(profile.sign_cert_path().file()),
                     der,
                 });
             }
@@ -865,7 +865,7 @@ where
         });
     }
 
-    for slot in ALL_CERT_SLOTS {
+    for &slot in ALL_CERT_SLOTS {
         // Over a PACE channel, reaching a slot via the MF tears
         // the channel down and takes the rest of the readout --
         // including the PIN counters -- with it. Skip those
@@ -908,9 +908,8 @@ fn save_slot_ders(dir: &std::path::Path, slot_ders: &[SlotDer]) -> Result<(), Ca
         source,
     })?;
     for entry in slot_ders {
-        let [fid_hi, fid_lo] = entry
-            .discovered_fid
-            .unwrap_or_else(|| *entry.slot.fid().as_bytes());
+        let file = entry.discovered_fid.unwrap_or_else(|| entry.slot.fid());
+        let [fid_hi, fid_lo] = file.as_bytes();
         let path = dir.join(format!("EF.{fid_hi:02x}{fid_lo:02x}.der"));
         std::fs::write(&path, entry.der.as_bytes())
             .map_err(|source| CardCheckError::CrlRead { path, source })?;
@@ -1154,7 +1153,7 @@ impl VerifyContext<'_> {
 /// same reference clock.
 fn build_cert_report(
     slot: CertSlot,
-    discovered_fid: Option<[u8; 2]>,
+    discovered_fid: Option<refineid_apdu::FileId>,
     der: &UnvalidatedCertificate,
     ctx: &VerifyContext<'_>,
 ) -> Result<CertReport, CardCheckError> {
@@ -1564,7 +1563,8 @@ fn verify_ocsp_response<'a>(
 )]
 pub fn days_between(a: DateTime, b: DateTime) -> i64 {
     let secs = |t: DateTime| i64::try_from(t.unix_duration().as_secs()).unwrap_or(i64::MAX);
-    (secs(b) - secs(a)) / 86_400
+    const SECONDS_PER_DAY: i64 = 86_400;
+    (secs(b) - secs(a)) / SECONDS_PER_DAY
 }
 
 /// The current system-clock instant as a UTC [`DateTime`].
@@ -1998,8 +1998,14 @@ impl CertReport {
     #[must_use]
     fn slot_header_label(&self) -> std::borrow::Cow<'_, str> {
         match self.discovered_fid {
-            Some([hi, lo]) if self.slot == CertSlot::Authentication => {
-                std::borrow::Cow::Owned(format!("authentication (ISO 7816-15 EF.{hi:02X}{lo:02X})"))
+            Some(file) if matches!(self.slot, CertSlot::Authentication | CertSlot::Signature) => {
+                let role = if self.slot == CertSlot::Authentication {
+                    "authentication"
+                } else {
+                    "signature"
+                };
+                let [hi, lo] = file.as_bytes();
+                std::borrow::Cow::Owned(format!("{role} (ISO 7816-15 EF.{hi:02X}{lo:02X})"))
             }
             _ => std::borrow::Cow::Borrowed(self.slot.label()),
         }
@@ -2482,9 +2488,9 @@ mod tests {
     // instead.
 
     /// `id-at-commonName` OID body (2.5.4.3).
-    const OID_CN: [u8; 3] = [0x55, 0x04, 0x03];
+    const OID_CN: &[u8] = &[0x55, 0x04, 0x03];
     /// `sha256WithRSAEncryption` OID body (1.2.840.113549.1.1.11).
-    const OID_SHA256_RSA: [u8; 9] = [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B];
+    const OID_SHA256_RSA: &[u8] = &[0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B];
     const DER_SHORT_FORM_LIMIT: usize = 0x80;
     const DER_LEN_LONG_ONE: u8 = 0x81;
     const DER_LEN_LONG_TWO: u8 = 0x82;
@@ -2495,10 +2501,10 @@ mod tests {
     const DER_TAG_SEQUENCE: u8 = 0x30;
     const DER_TAG_SET: u8 = 0x31;
     const DER_TAG_CONTEXT_3: u8 = 0xA3;
-    const DER_NULL: [u8; 2] = [0x05, 0x00];
-    const CERT_VERSION_V3: [u8; 5] = [0xA0, 0x03, 0x02, 0x01, 0x02];
-    const FIXTURE_SPKI_BITS: [u8; 7] = [0x03, 0x05, 0x00, 0xAA, 0xBB, 0xCC, 0xDD];
-    const FIXTURE_SIGNATURE_BITS: [u8; 7] = [0x03, 0x05, 0x00, 0xDE, 0xAD, 0xBE, 0xEF];
+    const DER_NULL: &[u8] = &[0x05, 0x00];
+    const CERT_VERSION_V3: &[u8] = &[0xA0, 0x03, 0x02, 0x01, 0x02];
+    const FIXTURE_SPKI_BITS: &[u8] = &[0x03, 0x05, 0x00, 0xAA, 0xBB, 0xCC, 0xDD];
+    const FIXTURE_SIGNATURE_BITS: &[u8] = &[0x03, 0x05, 0x00, 0xDE, 0xAD, 0xBE, 0xEF];
     const CRL_VERSION_V2: [u8; 1] = [0x01];
 
     /// Shared DER byte builder for synthetic test fixtures.
@@ -2526,8 +2532,8 @@ mod tests {
             self.0.extend_from_slice(der.as_slice());
         }
 
-        fn push_array<const N: usize>(&mut self, bytes: [u8; N]) {
-            self.0.extend_from_slice(&bytes);
+        fn push_slice(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
         }
     }
 
@@ -2548,7 +2554,9 @@ mod tests {
             Ok(short) => out.extend_from_slice(&[DER_LEN_LONG_ONE, short]),
             // Two-byte long form; every fixture here is < 64 KiB.
             Err(_) => {
-                let [hi, lo] = u16::try_from(n).unwrap_or(0).to_be_bytes();
+                let [hi, lo] = u16::try_from(n)
+                    .expect("fixture length fits two DER length octets")
+                    .to_be_bytes();
                 out.extend_from_slice(&[DER_LEN_LONG_TWO, hi, lo]);
             }
         }
@@ -2556,7 +2564,7 @@ mod tests {
 
     /// Build a single TLV (`tag` + DER length + `value`).
     fn tlv(tag: u8, value: &FixtureDer) -> FixtureDer {
-        let mut out = Vec::with_capacity(value.len().saturating_add(4));
+        let mut out = Vec::new();
         out.push(tag);
         push_len(&mut out, value.len());
         out.extend_from_slice(value.as_slice());
@@ -2569,25 +2577,21 @@ mod tests {
     }
 
     /// Wrap `body` as an OID TLV.
-    fn oid_tlv<const N: usize>(body: &[u8; N]) -> FixtureDer {
-        tlv_array(DER_TAG_OBJECT_IDENTIFIER, *body)
+    fn oid_tlv(body: &[u8]) -> FixtureDer {
+        tlv(DER_TAG_OBJECT_IDENTIFIER, &FixtureDer(body.to_vec()))
     }
 
     /// `AlgorithmIdentifier` for `sha256WithRSAEncryption` with the
     /// `NULL` parameters, as a SEQUENCE TLV.
     fn sig_alg_seq() -> FixtureDer {
-        let mut body = oid_tlv(&OID_SHA256_RSA);
-        body.push_array(DER_NULL);
+        let mut body = oid_tlv(OID_SHA256_RSA);
+        body.push_slice(DER_NULL);
         tlv(DER_TAG_SEQUENCE, &body)
     }
 
     /// One `RelativeDistinguishedName` (SET of one ATV) for the
     /// given attribute type OID, value string-tag, and value bytes.
-    fn rdn<const OID_LEN: usize, const VAL_LEN: usize>(
-        oid_body: &[u8; OID_LEN],
-        val_tag: u8,
-        val: &[u8; VAL_LEN],
-    ) -> FixtureDer {
+    fn rdn<const VAL_LEN: usize>(oid_body: &[u8], val_tag: u8, val: &[u8; VAL_LEN]) -> FixtureDer {
         let mut atv = oid_tlv(oid_body);
         atv.push_der(&tlv_array(val_tag, *val));
         let atv_seq = tlv(DER_TAG_SEQUENCE, &atv);
@@ -2596,7 +2600,7 @@ mod tests {
 
     /// `RDNSequence` carrying only `CN=cn` (`UTF8String`).
     fn dn_cn<const N: usize>(cn: &[u8; N]) -> FixtureDer {
-        tlv(DER_TAG_SEQUENCE, &rdn(&OID_CN, DER_TAG_UTF8_STRING, cn))
+        tlv(DER_TAG_SEQUENCE, &rdn(OID_CN, DER_TAG_UTF8_STRING, cn))
     }
 
     /// A `UTCTime` TLV from a `YYMMDDHHMMSS` string (Z-terminated).
@@ -2620,7 +2624,7 @@ mod tests {
         let sig_alg = sig_alg_seq();
         let spki = {
             let mut body = sig_alg.clone();
-            body.push_array(FIXTURE_SPKI_BITS);
+            body.push_slice(FIXTURE_SPKI_BITS);
             tlv(DER_TAG_SEQUENCE, &body)
         };
         let validity = {
@@ -2630,7 +2634,7 @@ mod tests {
         };
         let mut tbs_body = FixtureDer::empty();
         // version [0] EXPLICIT INTEGER 2 (v3)
-        tbs_body.push_array(CERT_VERSION_V3);
+        tbs_body.push_slice(CERT_VERSION_V3);
         tbs_body.push_der(&tlv_array(DER_TAG_INTEGER, serial));
         tbs_body.push_der(&sig_alg);
         tbs_body.push_der(issuer_dn);
@@ -2644,7 +2648,7 @@ mod tests {
         let tbs = tlv(DER_TAG_SEQUENCE, &tbs_body);
         let mut outer = tbs;
         outer.push_der(&sig_alg);
-        outer.push_array(FIXTURE_SIGNATURE_BITS);
+        outer.push_slice(FIXTURE_SIGNATURE_BITS);
         tlv(DER_TAG_SEQUENCE, &outer)
     }
 
@@ -2662,7 +2666,7 @@ mod tests {
         let tbs = tlv(DER_TAG_SEQUENCE, &tbs_body);
         let mut outer = tbs;
         outer.push_der(&sig_alg);
-        outer.push_array(FIXTURE_SIGNATURE_BITS);
+        outer.push_slice(FIXTURE_SIGNATURE_BITS);
         tlv(DER_TAG_SEQUENCE, &outer)
     }
 
@@ -2679,7 +2683,10 @@ mod tests {
 
     /// The fixed time of every chain check here.
     fn fixture_now() -> Result<DateTime, String> {
-        DateTime::new(2026, 6, 1, 0, 0, 0).map_err(|e| format!("now: {e}"))
+        const MID_YEAR: &str = "2026-06-01T00:00:00Z";
+        MID_YEAR
+            .parse::<DateTime>()
+            .map_err(|e| format!("now: {e}"))
     }
 
     /// Anchors trusted for certificate issuing without bound, as from
@@ -3015,7 +3022,7 @@ mod tests {
             OwnedCrl::from_der(crl_der.as_slice()).map_err(|e| format!("crl parse: {e}"))?;
         let crl = owned.view();
         // Issuer cert subject is "Bob" -- different DN than the CRL issuer.
-        let issuer = build_cert([0x01], &dn_cn(b"Bob"), &dn_cn(b"Bob"), None);
+        let issuer = build_cert([1], &dn_cn(b"Bob"), &dn_cn(b"Bob"), None);
         let issuer = AiaIssuerCertStatus::Parsed(AiaIssuerCert::from_der(issuer.as_slice())?);
         match verify_crl(&crl, &issuer) {
             Err(why) => check_true(why.contains("does not match"), "names the DN mismatch"),
@@ -3113,7 +3120,7 @@ mod tests {
                 .contains("not yet valid"),
             "NotYetValid",
         )?;
-        let at = DateTime::new(2026, 1, 2, 3, 4, 5).map_err(|e| format!("date: {e}"))?;
+        let at = fixture_now()?;
         check_true(
             CardCheckHelpers::fmt_revocation(&RevocationStatus::Revoked { at, reason: None })
                 .contains("REVOKED at"),
@@ -3157,7 +3164,8 @@ mod tests {
             CardCheckHelpers::render_pin_status(Some(&PinStatus::Verified)).contains("verified"),
             "Verified",
         )?;
-        let three = PinRetries::from_nibble(3).ok_or("3 is a valid nibble")?;
+        const PIN_RETRIES: u8 = 3;
+        let three = PinRetries::from_nibble(PIN_RETRIES).ok_or("3 is a valid nibble")?;
         check_true(
             CardCheckHelpers::render_pin_status(Some(&PinStatus::Remaining(three)))
                 .contains("3 retries left"),
@@ -3179,7 +3187,8 @@ mod tests {
 
     #[test]
     fn render_puk_status_covers_counter_and_terminal_states() -> TestResult {
-        let four = PinRetries::from_nibble(4).ok_or("4 is a valid nibble")?;
+        const PUK_RETRIES: u8 = 4;
+        let four = PinRetries::from_nibble(PUK_RETRIES).ok_or("4 is a valid nibble")?;
         check_true(
             CardCheckHelpers::render_puk_status(Some(&PinStatus::Remaining(four)))
                 .contains("4 retries left"),
@@ -3236,6 +3245,8 @@ mod tests {
 
     #[test]
     fn render_ca_outcome_covers_each_variant() -> TestResult {
+        // ISO/IEC 7816-4, status bytes SW1-SW2.
+        const INCORRECT_DATA: u16 = 0x6A80;
         check_true(
             CardCheckHelpers::render_ca_outcome(&CaOutcome::Verified {
                 protocol_label: "id-CA-ECDH-AES-CBC-CMAC-256",
@@ -3251,12 +3262,12 @@ mod tests {
             "VerificationFailed",
         )?;
         check_true(
-            CardCheckHelpers::render_ca_outcome(&CaOutcome::MseRejected { sw: 0x6A80 })
+            CardCheckHelpers::render_ca_outcome(&CaOutcome::MseRejected { sw: INCORRECT_DATA })
                 .contains("MSE:Set AT"),
             "MseRejected",
         )?;
         check_true(
-            CardCheckHelpers::render_ca_outcome(&CaOutcome::GaRejected { sw: 0x6A80 })
+            CardCheckHelpers::render_ca_outcome(&CaOutcome::GaRejected { sw: INCORRECT_DATA })
                 .contains("General Authenticate"),
             "GaRejected",
         )?;
@@ -3274,17 +3285,22 @@ mod tests {
 
     #[test]
     fn render_aa_outcome_covers_each_variant() -> TestResult {
+        const RECOVERED_MESSAGE_BYTES: usize = 202;
+        // ISO/IEC 7816-4, status bytes SW1-SW2.
+        const SECURITY_STATUS_NOT_SATISFIED: u16 = 0x6982;
         check_true(
             CardCheckHelpers::render_aa_outcome(&AaOutcome::Verified {
                 hash: HashAlg::Sha256,
-                m1_len: 202,
+                m1_len: RECOVERED_MESSAGE_BYTES,
             })
             .contains("SHA-256"),
             "Verified",
         )?;
         check_true(
-            CardCheckHelpers::render_aa_outcome(&AaOutcome::CardRejected { sw: 0x6982 })
-                .contains("INTERNAL AUTHENTICATE"),
+            CardCheckHelpers::render_aa_outcome(&AaOutcome::CardRejected {
+                sw: SECURITY_STATUS_NOT_SATISFIED,
+            })
+            .contains("INTERNAL AUTHENTICATE"),
             "CardRejected",
         )?;
         check_true(
@@ -3298,18 +3314,23 @@ mod tests {
 
     #[test]
     fn days_between_is_signed_and_symmetric() -> TestResult {
-        let a = DateTime::new(2026, 1, 1, 0, 0, 0).map_err(|e| format!("a: {e}"))?;
-        let b = DateTime::new(2026, 1, 11, 0, 0, 0).map_err(|e| format!("b: {e}"))?;
-        check(&days_between(a, b), &10, "10 days forward")?;
-        check(&days_between(b, a), &-10, "10 days backward is negative")?;
+        const INTERVAL_DAYS: i64 = 10;
+        let a: DateTime = "2026-01-01T00:00:00Z".parse()?;
+        let b: DateTime = "2026-01-11T00:00:00Z".parse()?;
+        check(&days_between(a, b), &INTERVAL_DAYS, "forward")?;
+        check(&days_between(b, a), &-INTERVAL_DAYS, "backward")?;
         check(&days_between(a, a), &0, "same instant is zero")
     }
 
     #[test]
     fn now_date_time_is_a_sane_recent_instant() -> TestResult {
         let now = now_date_time();
-        check_true(now.year() >= 2024, "clock is not before 2024")?;
-        check_true(now.year() <= 9999, "clock is within DateTime range")
+        const EARLIEST_SANE_YEAR: u16 = 2024;
+        check_true(now.year() >= EARLIEST_SANE_YEAR, "clock is not before 2024")?;
+        check_true(
+            now.year() <= DateTime::INFINITY.year(),
+            "clock is within DateTime range",
+        )
     }
 
     #[test]
@@ -3410,14 +3431,14 @@ mod tests {
 
     #[test]
     fn discovered_iso7816_15_auth_cert_label_does_not_claim_fineid_fid() -> TestResult {
-        const ESTONIAN_AUTH_FID: [u8; 2] = [0x34, 0x01];
+        const SYNTHETIC_AUTH_FID: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x3401);
         let anchors = listed(&[DVV_ROOT_RSA_DER])?;
         let ctx = ctx(None, None, &anchors)?;
         let der = UnvalidatedCertificate::new(DVV_ROOT_RSA_DER.to_vec());
 
         let discovered = build_cert_report(
             CertSlot::Authentication,
-            Some(ESTONIAN_AUTH_FID),
+            Some(SYNTHETIC_AUTH_FID),
             &der,
             &ctx,
         )?;
@@ -3426,6 +3447,14 @@ mod tests {
             discovered_label.as_ref(),
             "authentication (ISO 7816-15 EF.3401)",
             "discovered auth cert header label",
+        )?;
+
+        const SYNTHETIC_SIGN_FID: refineid_apdu::FileId = refineid_apdu::FileId::from_u16(0x3402);
+        let signing = build_cert_report(CertSlot::Signature, Some(SYNTHETIC_SIGN_FID), &der, &ctx)?;
+        check(
+            signing.slot_header_label().as_ref(),
+            "signature (ISO 7816-15 EF.3402)",
+            "discovered signature cert header label",
         )?;
 
         let fineid = build_cert_report(CertSlot::Authentication, None, &der, &ctx)?;

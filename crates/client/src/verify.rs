@@ -273,7 +273,8 @@ mod tests {
         // Flip a byte: length is unchanged (still the modulus
         // octet count), so it passes the length gate and fails the
         // digest/padding check inside lib-core.
-        *sig.first_mut().ok_or("empty signature")? ^= 0xFF;
+        let first = sig.first_mut().ok_or("empty signature")?;
+        *first = !*first;
         let dir = TempDir::new("verify-bad")?;
         let opts = VerifyOptions {
             cert: dir.write("c.pem", ICAO_CSCA_PEM)?,
@@ -389,13 +390,14 @@ mod tests {
 
     #[test]
     fn report_display_ok_and_failed_branches() -> TestResult {
+        const RSA_3072_SIGNATURE_BYTES: usize = 384;
         let ok = VerifyReport {
             cert_path: PathBuf::from("/c.pem"),
             cert_subject_cn: None,
             message_path: PathBuf::from("/m"),
-            message_len: 5,
+            message_len: b"hello".len().try_into()?,
             signature_path: PathBuf::from("/s"),
-            signature_len: 384,
+            signature_len: RSA_3072_SIGNATURE_BYTES,
             ok: true,
             failure_reason: None,
         };
@@ -405,9 +407,9 @@ mod tests {
             cert_path: PathBuf::from("/c.pem"),
             cert_subject_cn: None,
             message_path: PathBuf::from("/m"),
-            message_len: 5,
+            message_len: b"hello".len().try_into()?,
             signature_path: PathBuf::from("/s"),
-            signature_len: 384,
+            signature_len: RSA_3072_SIGNATURE_BYTES,
             ok: false,
             failure_reason: Some(RsaVerifyError::BadDigest),
         };

@@ -4,7 +4,6 @@
 //! Repository policy tasks, including magic-number enforcement across Rust
 //! sources and tests.
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,18 +25,15 @@ use walkdir::{DirEntry, WalkDir};
 const USAGE_EXIT_CODE: i32 = 2;
 /// Exit code when a policy violation is detected.
 const POLICY_EXIT_CODE: i32 = 1;
-/// Repository-relative path to the checked-in legacy baseline file.
-const BASELINE_REL_PATH: &str = "tools/xtask/baseline.json";
-
-/// Diff scope for zero-tolerance touched-line checks.
+/// Also inspect complete changed blobs in the index or a pushed revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DiffMode {
-    /// Check the whole tree against the ratchet baseline only.
+    /// Check every Rust file in this checkout.
     TreeOnly,
-    /// Additionally reject any violation on any added or modified staged line.
+    /// Additionally reject violations in the complete staged tree.
     Staged,
-    /// Additionally reject any violation on any added or modified line relative to a Git revision.
-    DiffBase(String),
+    /// Additionally reject violations in the pushed head tree.
+    DiffRange { base: String, head: String },
 }
 
 fn main() {
@@ -50,10 +46,23 @@ fn main() {
     {
         ["check-magic-numbers"] => DiffMode::TreeOnly,
         ["check-magic-numbers", "--staged"] => DiffMode::Staged,
-        ["check-magic-numbers", "--diff-base", rev] => DiffMode::DiffBase((*rev).to_owned()),
+        ["check-magic-numbers", "--diff-base", base] => DiffMode::DiffRange {
+            base: (*base).to_owned(),
+            head: "HEAD".to_owned(),
+        },
+        [
+            "check-magic-numbers",
+            "--diff-base",
+            base,
+            "--diff-head",
+            head,
+        ] => DiffMode::DiffRange {
+            base: (*base).to_owned(),
+            head: (*head).to_owned(),
+        },
         _ => {
             eprintln!(
-                "usage: cargo run -q -p xtask -- check-magic-numbers [--staged | --diff-base <rev>]"
+                "usage: cargo run -q -p xtask -- check-magic-numbers [--staged | --diff-base <rev> [--diff-head <rev>]]"
             );
             process::exit(USAGE_EXIT_CODE);
         }
@@ -94,10 +103,7 @@ fn workspace_root() -> Result<PathBuf, String> {
 fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
     validate_cargo_targets(root)?;
 
-    let baseline = load_baseline(root)?;
-    let mut violations_by_file: BTreeMap<String, Vec<Violation>> = BTreeMap::new();
-    let mut existing_rust_files: BTreeSet<String> = BTreeSet::new();
-
+    let mut errors = Vec::new();
     for entry in WalkDir::new(root)
         .into_iter()
         .filter_entry(|entry| is_source_tree_entry(root, entry))
@@ -108,38 +114,19 @@ fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
             continue;
         }
         let rel = relative_posix_path(root, entry.path())?;
-        existing_rust_files.insert(rel.clone());
         let source = fs::read_to_string(entry.path())
             .map_err(|error| format!("cannot read {rel}: {error}"))?;
-        let file_violations = inspect_rust_source(Path::new(&rel), &source)?;
-        if !file_violations.is_empty() {
-            violations_by_file.insert(rel, file_violations);
-        }
+        errors.extend(
+            inspect_rust_source(Path::new(&rel), &source)?
+                .iter()
+                .map(format_violation),
+        );
     }
-
-    let mut errors = evaluate_ratchet(&violations_by_file, &existing_rust_files, &baseline);
-
-    match mode {
-        DiffMode::TreeOnly => {}
-        DiffMode::Staged => {
-            let added = staged_added_rust_lines(root, true)?;
-            errors.extend(check_touched_lines(
-                root,
-                &added,
-                GitBlobSource::Index,
-                true,
-            )?);
-        }
-        DiffMode::DiffBase(rev) => {
-            let added = diff_base_added_rust_lines(root, rev, false)?;
-            errors.extend(check_touched_lines(
-                root,
-                &added,
-                GitBlobSource::Head,
-                false,
-            )?);
-        }
-    }
+    errors.extend(check_git_sources(
+        root,
+        mode,
+        matches!(mode, DiffMode::Staged),
+    )?);
 
     if errors.is_empty() {
         println!("magic-number policy: clean");
@@ -153,90 +140,6 @@ fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
         "magic-number policy rejected {} issue(s); name the domain concept",
         errors.len()
     ))
-}
-
-fn load_baseline(root: &Path) -> Result<BTreeMap<String, usize>, String> {
-    let path = root.join(BASELINE_REL_PATH);
-    let raw = fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read {BASELINE_REL_PATH}: {error}"))?;
-    let parsed: BTreeMap<String, usize> = serde_json::from_str(&raw)
-        .map_err(|error| format!("cannot parse {BASELINE_REL_PATH}: {error}"))?;
-    Ok(parsed)
-}
-
-fn evaluate_ratchet(
-    violations_by_file: &BTreeMap<String, Vec<Violation>>,
-    existing_rust_files: &BTreeSet<String>,
-    baseline: &BTreeMap<String, usize>,
-) -> Vec<String> {
-    let mut errors = Vec::new();
-
-    for (rel, file_violations) in violations_by_file {
-        let mut numeric_violations = Vec::new();
-        for violation in file_violations {
-            match &violation.kind {
-                ViolationKind::SourceIndirection(form) => {
-                    errors.push(format!(
-                        "{}:{}:{}: source indirection `{form}` is prohibited",
-                        violation.path.display(),
-                        violation.line,
-                        violation.column
-                    ));
-                }
-                ViolationKind::AnonymousLiteral(_) | ViolationKind::TextNumericSpelling(_) => {
-                    numeric_violations.push(violation);
-                }
-            }
-        }
-
-        if numeric_violations.is_empty() {
-            continue;
-        }
-
-        let allowed = baseline.get(rel).copied().unwrap_or(0);
-        if numeric_violations.len() > allowed {
-            errors.push(format!(
-                "{rel}: {} magic-number violation(s) exceed baseline {allowed}",
-                numeric_violations.len()
-            ));
-            for violation in &numeric_violations {
-                errors.push(format_violation(violation));
-            }
-        } else if numeric_violations.len() < allowed {
-            eprintln!(
-                "magic-number ratchet: {rel} improved ({} < baseline {allowed}); lower its entry in {BASELINE_REL_PATH}",
-                numeric_violations.len()
-            );
-        }
-    }
-
-    for (rel, &allowed) in baseline {
-        if !existing_rust_files.contains(rel) {
-            errors.push(format!(
-                "{BASELINE_REL_PATH}: stale entry `{rel}` (file no longer exists); remove it"
-            ));
-            continue;
-        }
-        let numeric_count = violations_by_file.get(rel).map_or(0, |items| {
-            items
-                .iter()
-                .filter(|item| !matches!(item.kind, ViolationKind::SourceIndirection(_)))
-                .count()
-        });
-        if numeric_count == 0 {
-            errors.push(format!(
-                "{BASELINE_REL_PATH}: stale entry `{rel}` (baseline {allowed}, actual 0); remove it"
-            ));
-        }
-    }
-
-    errors
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GitBlobSource {
-    Index,
-    Head,
 }
 
 /// Local Git environment variables that hooks export and that would redirect
@@ -261,174 +164,73 @@ fn git_command(root: &Path, preserve_hook_env: bool) -> Command {
     cmd
 }
 
-fn check_touched_lines(
+/// Inspect every tracked source in the index or pushed tree, even when
+/// the checkout is sparse or contains unstaged repairs. Object IDs avoid
+/// Git pathspec and index-stage ambiguity. Cargo validates this checkout,
+/// so refuse a different manifest instead of guessing its target set.
+fn check_git_sources(
     root: &Path,
-    added_lines: &BTreeMap<String, BTreeSet<usize>>,
-    source_kind: GitBlobSource,
+    mode: &DiffMode,
     preserve_hook_env: bool,
 ) -> Result<Vec<String>, String> {
+    let mut list = git_command(root, preserve_hook_env);
+    match mode {
+        DiffMode::TreeOnly => return Ok(Vec::new()),
+        DiffMode::Staged => {
+            list.args(["ls-files", "--stage", "-z"]);
+        }
+        DiffMode::DiffRange { head, .. } => {
+            list.args(["ls-tree", "-rz", "--full-tree", "--end-of-options", head]);
+        }
+    }
+    let output = list.output().map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("cannot enumerate Git snapshot".to_owned());
+    }
+    let records = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
     let mut errors = Vec::new();
-    for (rel, lines) in added_lines {
-        if lines.is_empty() {
-            continue;
-        }
-        let Some(source) = read_git_blob(root, rel, source_kind, preserve_hook_env)? else {
-            continue;
+    const GIT_PATH_TERMINATOR: char = '\0';
+    const GIT_REGULAR: &str = "100644";
+    const GIT_EXECUTABLE: &str = "100755";
+    const GIT_SUBMODULE: &str = "160000";
+    for record in records.split_terminator(GIT_PATH_TERMINATOR) {
+        let (header, rel) = record.split_once('\t').ok_or("missing Git path")?;
+        let fields: Vec<_> = header.split_whitespace().collect();
+        let (kind, oid) = match fields.as_slice() {
+            [kind, oid, "0"] | [kind, "blob" | "commit", oid] => (*kind, *oid),
+            _ => return Err(format!("invalid or unmerged Git entry: {rel}")),
         };
-        let violations = inspect_rust_source(Path::new(rel), &source)?;
-        for violation in &violations {
-            if lines.contains(&violation.line) {
-                errors.push(format!(
-                    "{} (added/modified line; zero new magic numbers allowed)",
-                    format_violation(violation)
-                ));
-            }
+        match kind {
+            GIT_SUBMODULE if rel == "core" => continue,
+            GIT_REGULAR | GIT_EXECUTABLE => (),
+            _ => return Err(format!("unsupported Git file mode: {rel}")),
         }
+        let path = Path::new(rel);
+        let manifest = path.file_name() == Some(OsStr::new("Cargo.toml"));
+        if !manifest && path.extension() != Some(OsStr::new("rs")) {
+            continue;
+        }
+        let blob = git_command(root, preserve_hook_env)
+            .args(["cat-file", "blob", oid])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !blob.status.success() {
+            return Err(format!("cannot read Git blob for {rel}"));
+        }
+        if manifest {
+            if fs::read(root.join(path)).ok().as_deref() != Some(blob.stdout.as_slice()) {
+                return Err(format!("Cargo manifest differs from Git snapshot: {rel}"));
+            }
+            continue;
+        }
+        let source = String::from_utf8(blob.stdout).map_err(|error| error.to_string())?;
+        errors.extend(
+            inspect_rust_source(path, &source)?
+                .iter()
+                .map(|violation| format!("{} (Git snapshot)", format_violation(violation))),
+        );
     }
     Ok(errors)
-}
-
-fn read_git_blob(
-    root: &Path,
-    rel: &str,
-    source_kind: GitBlobSource,
-    preserve_hook_env: bool,
-) -> Result<Option<String>, String> {
-    let spec = match source_kind {
-        GitBlobSource::Index => format!(":{rel}"),
-        GitBlobSource::Head => format!("HEAD:{rel}"),
-    };
-    let output = git_command(root, preserve_hook_env)
-        .arg("show")
-        .arg(&spec)
-        .output()
-        .map_err(|error| format!("cannot run git show {spec}: {error}"))?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let text = String::from_utf8(output.stdout)
-        .map_err(|error| format!("{spec} is not UTF-8: {error}"))?;
-    Ok(Some(text))
-}
-
-fn staged_added_rust_lines(
-    root: &Path,
-    preserve_hook_env: bool,
-) -> Result<BTreeMap<String, BTreeSet<usize>>, String> {
-    let output = git_command(root, preserve_hook_env)
-        .args([
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--cached",
-            "--unified=0",
-            "--no-color",
-            "--diff-filter=AMCR",
-            "--",
-            "*.rs",
-        ])
-        .output()
-        .map_err(|error| format!("cannot run git diff --cached: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git diff --cached failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let diff = String::from_utf8(output.stdout)
-        .map_err(|error| format!("git diff --cached output is not UTF-8: {error}"))?;
-    Ok(parse_unified_diff_added_lines(&diff))
-}
-
-fn diff_base_added_rust_lines(
-    root: &Path,
-    rev: &str,
-    preserve_hook_env: bool,
-) -> Result<BTreeMap<String, BTreeSet<usize>>, String> {
-    let merge_base = git_command(root, preserve_hook_env)
-        .args(["merge-base", rev, "HEAD"])
-        .output()
-        .map_err(|error| format!("cannot run git merge-base {rev} HEAD: {error}"))?;
-    let base = if merge_base.status.success() {
-        String::from_utf8_lossy(&merge_base.stdout)
-            .trim()
-            .to_owned()
-    } else {
-        rev.to_owned()
-    };
-    let output = git_command(root, preserve_hook_env)
-        .args([
-            "-c",
-            "core.quotepath=false",
-            "diff",
-            "--unified=0",
-            "--no-color",
-            "--diff-filter=AMCR",
-            &base,
-            "HEAD",
-            "--",
-            "*.rs",
-        ])
-        .output()
-        .map_err(|error| format!("cannot run git diff {base} HEAD: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "git diff {base} HEAD failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let diff = String::from_utf8(output.stdout)
-        .map_err(|error| format!("git diff output is not UTF-8: {error}"))?;
-    Ok(parse_unified_diff_added_lines(&diff))
-}
-
-/// Parse `git diff --unified=0` output into added/modified 1-based line numbers
-/// per repository-relative path.
-fn parse_unified_diff_added_lines(diff: &str) -> BTreeMap<String, BTreeSet<usize>> {
-    let mut added: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    let mut current_file: Option<String> = None;
-
-    for line in diff.lines() {
-        if let Some(rest) = line.strip_prefix("+++ b/") {
-            current_file = Some(rest.to_owned());
-            continue;
-        }
-        if line.starts_with("+++ ") {
-            current_file = None;
-            continue;
-        }
-        if let (Some(file), Some(range)) = (&current_file, parse_hunk_new_range(line)) {
-            let entry = added.entry(file.clone()).or_default();
-            for line_no in range.0..range.0.saturating_add(range.1) {
-                entry.insert(line_no);
-            }
-        }
-    }
-
-    added
-}
-
-/// Parse the `+start[,count]` portion of a unified diff hunk header (`@@ ... @@`).
-/// Returns `None` for non-hunk lines or pure-deletion hunks (`count == 0`).
-fn parse_hunk_new_range(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ ")?;
-    let header = rest.split(" @@").next()?;
-    let plus_part = header
-        .split_whitespace()
-        .find_map(|tok| tok.strip_prefix('+'))?;
-    let (start_str, count_str) = match plus_part.split_once(',') {
-        Some((start, count)) => (start, Some(count)),
-        None => (plus_part, None),
-    };
-    let start = start_str.parse::<usize>().ok()?;
-    let count = match count_str {
-        Some(raw) => raw.parse::<usize>().ok()?,
-        None => 1,
-    };
-    if count == 0 {
-        return None;
-    }
-    Some((start, count))
 }
 
 fn format_violation(violation: &Violation) -> String {
@@ -439,8 +241,8 @@ fn format_violation(violation: &Violation) -> String {
         violation.column
     );
     match &violation.kind {
-        ViolationKind::AnonymousLiteral(literal) => {
-            format!("{location}: anonymous numeric spelling `{literal}`")
+        ViolationKind::AnonymousLiteral(_) => {
+            format!("{location}: anonymous numeric spelling")
         }
         ViolationKind::SourceIndirection(form) => {
             format!("{location}: source indirection `{form}` is prohibited")
@@ -1132,7 +934,7 @@ fn is_tier_zero_literal(literal: &LitInt) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
@@ -1146,19 +948,9 @@ mod tests {
     #[cfg(unix)]
     use super::reject_source_tree_symlink;
     use super::{
-        GitBlobSource, MagicNumberVisitor, Violation, ViolationKind, check_touched_lines,
-        diff_base_added_rust_lines, evaluate_ratchet, inspect_rust_comments, inspect_rust_source,
-        is_ignored_root_path, parse_unified_diff_added_lines, staged_added_rust_lines,
-        validate_cargo_target_source,
+        DiffMode, MagicNumberVisitor, Violation, ViolationKind, check_git_sources,
+        inspect_rust_comments, is_ignored_root_path, validate_cargo_target_source,
     };
-
-    /// Sample line numbers for unified diff parser tests.
-    const LINE_TEN: usize = 10;
-    const LINE_ELEVEN: usize = 11;
-    const LINE_TWELVE: usize = 12;
-    const LINE_FORTY: usize = 40;
-    /// Baseline count used in ratchet tests.
-    const SAMPLE_BASELINE: usize = 2;
 
     fn literals(source: &str) -> Vec<String> {
         let syntax = syn::parse_file(source).expect("test source parses");
@@ -1318,59 +1110,6 @@ mod tests {
     }
 
     #[test]
-    fn unified_diff_parser_extracts_only_added_and_modified_lines() {
-        let diff = concat!(
-            "diff --git a/crates/a/src/lib.rs b/crates/a/src/lib.rs\n",
-            "--- a/crates/a/src/lib.rs\n",
-            "+++ b/crates/a/src/lib.rs\n",
-            "@@ -5,2 +10,3 @@ fn example()\n",
-            "+line ten\n",
-            "+line eleven\n",
-            "+line twelve\n",
-            "@@ -20,2 +30,0 @@ fn deleted_only()\n",
-            "@@ -35 +40 @@ fn single_line()\n",
-            "+line forty\n",
-        );
-        let parsed = parse_unified_diff_added_lines(diff);
-        let lines = parsed
-            .get("crates/a/src/lib.rs")
-            .expect("file present in diff");
-        assert_eq!(
-            *lines,
-            BTreeSet::from([LINE_TEN, LINE_ELEVEN, LINE_TWELVE, LINE_FORTY])
-        );
-    }
-
-    #[test]
-    fn ratchet_blocks_new_files_growth_and_stale_entries() {
-        let path = "crates/legacy/src/lib.rs".to_owned();
-        let existing = BTreeSet::from([path.clone()]);
-        let one_violation =
-            inspect_rust_source(Path::new(&path), "fn f() { let _ = 42; }").expect("parses");
-        let three_violations =
-            inspect_rust_source(Path::new(&path), "fn f() { let _ = (42, 43, 44); }")
-                .expect("parses");
-
-        // Unlisted file with any violation is rejected.
-        let map_one = BTreeMap::from([(path.clone(), one_violation)]);
-        assert!(!evaluate_ratchet(&map_one, &existing, &BTreeMap::new()).is_empty());
-
-        // Listed file within baseline passes.
-        let baseline = BTreeMap::from([(path.clone(), SAMPLE_BASELINE)]);
-        assert!(evaluate_ratchet(&map_one, &existing, &baseline).is_empty());
-
-        // Listed file exceeding baseline is rejected.
-        let map_three = BTreeMap::from([(path, three_violations)]);
-        assert!(!evaluate_ratchet(&map_three, &existing, &baseline).is_empty());
-
-        // Stale entry (zero violations remaining) is rejected so baseline shrinks.
-        assert!(!evaluate_ratchet(&BTreeMap::new(), &existing, &baseline).is_empty());
-
-        // Stale entry (deleted file) is rejected.
-        assert!(!evaluate_ratchet(&BTreeMap::new(), &BTreeSet::new(), &baseline).is_empty());
-    }
-
-    #[test]
     fn cargo_targets_must_be_in_repository_rust_files() {
         let root = Path::new("/workspace");
         assert!(validate_cargo_target_source(root, Path::new("/workspace/src/lib.rs")).is_ok());
@@ -1446,24 +1185,31 @@ mod tests {
         git(&["-c", "core.hooksPath=/dev/null", "commit", "-qm", "base"]);
 
         // Edit one hex literal in place: total violation count stays identical,
-        // so only touched-line enforcement catches it.
+        // and then leave a clean working copy over the staged edit.
         let legacy_after = concat!("fn f() { let _ = vec![0", "x00, 0", "xA4, 0", "x02]; }\n");
         fs::write(root.join("src/lib.rs"), legacy_after).expect("write modified file");
         git(&["add", "src/lib.rs"]);
 
-        let staged_lines = staged_added_rust_lines(&root, false).expect("staged diff parses");
-        let staged_errors = check_touched_lines(&root, &staged_lines, GitBlobSource::Index, false)
-            .expect("check runs");
+        fs::write(root.join("src/lib.rs"), "fn f() {}").expect("clean working copy");
+        let staged_errors =
+            check_git_sources(&root, &DiffMode::Staged, false).expect("check index");
         assert!(
             !staged_errors.is_empty(),
             "staged check must reject modified magic hex line"
         );
 
         git(&["-c", "core.hooksPath=/dev/null", "commit", "-qm", "edit"]);
-        let diff_lines =
-            diff_base_added_rust_lines(&root, "HEAD~1", false).expect("head diff parses");
-        let head_errors = check_touched_lines(&root, &diff_lines, GitBlobSource::Head, false)
-            .expect("check runs");
+        assert!(
+            !check_git_sources(&root, &DiffMode::Staged, false)
+                .expect("unchanged index")
+                .is_empty()
+        );
+        let range = |base: &str, head: &str| DiffMode::DiffRange {
+            base: base.to_owned(),
+            head: head.to_owned(),
+        };
+        let head_errors =
+            check_git_sources(&root, &range("HEAD~1", "HEAD"), false).expect("check HEAD");
         assert!(
             !head_errors.is_empty(),
             "diff-base check must reject committed magic hex line"
@@ -1478,12 +1224,20 @@ mod tests {
         );
         fs::write(root.join("src/lib.rs"), cleaned).expect("write cleaned file");
         git(&["add", "src/lib.rs"]);
-        let clean_staged = staged_added_rust_lines(&root, false).expect("staged diff parses");
-        let clean_errors = check_touched_lines(&root, &clean_staged, GitBlobSource::Index, false)
-            .expect("check runs");
+        let clean_errors = check_git_sources(&root, &DiffMode::Staged, false).expect("check index");
         assert!(
             clean_errors.is_empty(),
             "named constants must pass: {clean_errors:?}"
+        );
+
+        // Committing the clean file makes HEAD clean, while targeting the
+        // non-HEAD commit (`HEAD~1`) via `--diff-head` still rejects it.
+        git(&["-c", "core.hooksPath=/dev/null", "commit", "-qm", "clean"]);
+        let non_head_errors =
+            check_git_sources(&root, &range("HEAD~2", "HEAD~1"), false).expect("check non-HEAD");
+        assert!(
+            !non_head_errors.is_empty(),
+            "diff-head check must inspect the targeted commit rather than HEAD"
         );
 
         fs::remove_dir_all(&root).expect("fixture dir cleaned up");

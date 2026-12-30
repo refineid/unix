@@ -25,44 +25,45 @@
 
 use refineid_pcsc::{PcscBackend, PcscError, ReaderBackend as _, ReaderId, reader_escape};
 
-/// `Get Host Interface` escape command.
-const GET_HOST_INTERFACE: [u8; 5] = [0xE0, 0x00, 0x00, 0x93, 0x00];
+/// ACR1581U Reference Manual sections 6.1.14.7–8, escape command header.
+const ESCAPE_HEADER_BYTES: usize = 5;
+/// ACR1581U Reference Manual sections 6.1.14.7–8, successful response prefix.
+const HOST_INTERFACE_REPLY: &[u8] = &[0xE1, 0x00, 0x00, 0x00, 0x01];
+/// Get Host Interface, ACR1581U Reference Manual section 6.1.14.7.
+const GET_HOST_INTERFACE: [u8; ESCAPE_HEADER_BYTES] = [0xE0, 0x00, 0x00, 0x93, 0x00];
 /// `Set Host Interface` escape command prefix; the mode byte
-/// follows.
-const SET_HOST_INTERFACE: [u8; 5] = [0xE0, 0x00, 0x00, 0x93, 0x01];
+/// follows (ACR1581U Reference Manual section 6.1.14.8).
+const SET_HOST_INTERFACE: [u8; ESCAPE_HEADER_BYTES] = [0xE0, 0x00, 0x00, 0x93, 0x01];
 /// Escape commands go to the contactless interface per the
 /// manual ("Escape Command for PICC").
 const ESCAPE_SLOT_MARKER: &str = "PICC";
 
-/// USB host-interface mode of the reader.
+/// ACR1581U Reference Manual sections 6.1.14.7–8, host-interface mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum HostInterface {
     /// `00h`: HID keyboard only -- no smart card function at all.
-    KeyboardOnly,
+    KeyboardOnly = 0,
     /// `01h`: CCID reader only -- the factory default, and the
     /// mode that makes phones show their on-screen keyboard.
-    CcidOnly,
+    CcidOnly = 1,
     /// `02h`: HID keyboard + CCID reader -- the wedge mode that
     /// suppresses on-screen keyboards.
-    KeyboardAndCcid,
+    KeyboardAndCcid = 2,
 }
 
 impl HostInterface {
     const fn from_byte(byte: u8) -> Option<Self> {
         match byte {
-            0x00 => Some(Self::KeyboardOnly),
-            0x01 => Some(Self::CcidOnly),
-            0x02 => Some(Self::KeyboardAndCcid),
+            value if value == Self::KeyboardOnly.byte() => Some(Self::KeyboardOnly),
+            value if value == Self::CcidOnly.byte() => Some(Self::CcidOnly),
+            value if value == Self::KeyboardAndCcid.byte() => Some(Self::KeyboardAndCcid),
             _ => None,
         }
     }
 
     const fn byte(self) -> u8 {
-        match self {
-            Self::KeyboardOnly => 0x00,
-            Self::CcidOnly => 0x01,
-            Self::KeyboardAndCcid => 0x02,
-        }
+        self as u8
     }
 
     const fn describe(self) -> &'static str {
@@ -95,7 +96,7 @@ pub enum KeyboardError {
     /// Escape transport failure.
     Pcsc(PcscError),
     /// The reader answered, but not in the documented shape.
-    BadResponse(Vec<u8>),
+    BadResponse,
     /// The reader answered a set with a mode other than the one asked.
     NotAccepted,
 }
@@ -111,13 +112,7 @@ impl core::fmt::Display for KeyboardError {
                 )
             }
             Self::Pcsc(e) => write!(f, "escape command failed: {e}"),
-            Self::BadResponse(bytes) => {
-                write!(f, "unexpected escape response:")?;
-                for b in bytes {
-                    write!(f, " {b:02x}")?;
-                }
-                Ok(())
-            }
+            Self::BadResponse => write!(f, "unexpected escape response"),
             Self::NotAccepted => write!(f, "reader did not accept the requested mode"),
         }
     }
@@ -133,10 +128,9 @@ impl From<PcscError> for KeyboardError {
 
 /// Parse the documented `E1 00 00 00 01 <mode>` response.
 fn parse_mode(response: &[u8]) -> Result<HostInterface, KeyboardError> {
-    match response {
-        [0xE1, 0x00, 0x00, 0x00, 0x01, mode] => HostInterface::from_byte(*mode)
-            .ok_or_else(|| KeyboardError::BadResponse(response.to_vec())),
-        _other => Err(KeyboardError::BadResponse(response.to_vec())),
+    match response.strip_prefix(HOST_INTERFACE_REPLY) {
+        Some([mode]) => HostInterface::from_byte(*mode).ok_or(KeyboardError::BadResponse),
+        _other => Err(KeyboardError::BadResponse),
     }
 }
 
@@ -189,4 +183,24 @@ pub fn run(
         lines.push("  done -- replug the reader for the change to take effect".to_owned());
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HostInterface, parse_mode};
+
+    #[test]
+    fn only_a_complete_host_interface_response_is_accepted() {
+        // ACR1581U Reference Manual sections 6.1.14.7–8.
+        const FACTORY_DEFAULT: &[u8] = &[0xE1, 0, 0, 0, 1, 1];
+        const UNKNOWN_MODE: &[u8] = &[0xE1, 0, 0, 0, 1, 3];
+        const TRAILING_DATA: &[u8] = &[0xE1, 0, 0, 0, 1, 1, 0];
+        assert_eq!(
+            parse_mode(FACTORY_DEFAULT).ok(),
+            Some(HostInterface::CcidOnly)
+        );
+        assert!(parse_mode(UNKNOWN_MODE).is_err());
+        assert!(parse_mode(TRAILING_DATA).is_err());
+        assert!(parse_mode(&[]).is_err());
+    }
 }

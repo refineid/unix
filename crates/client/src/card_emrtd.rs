@@ -103,7 +103,7 @@ pub enum EmrtdReadError {
     /// copy of the upstream error.
     Emrtd(String),
     /// PACE failed with the specific signature of a wrong CAN
-    /// (card returned SW=0x6300 or the mutual-auth tag check
+    /// (card returned the authentication-failed status or the mutual-auth tag check
     /// failed). Lets the CLI surface a "CAN didn't match this
     /// card" message instead of a generic PACE-failed report,
     /// and to recommend checking the CAN printed on the card
@@ -438,8 +438,8 @@ fn write_data_groups(f: &mut fmt::Formatter<'_>, data_groups: &[DataGroupNumber]
         data_groups.len()
     )?;
     for dg in data_groups {
-        let n = u32::from(dg.as_u8());
-        let (label, note) = dg_content(n);
+        let n = dg.as_u8();
+        let (label, note) = dg_content(*dg);
         if note.is_empty() {
             writeln!(f, "  DG{n:<2}  {label}")?;
         } else {
@@ -454,36 +454,34 @@ fn write_data_groups(f: &mut fmt::Formatter<'_>, data_groups: &[DataGroupNumber]
 /// can't be read with a citizen-tier inspection key (no
 /// Terminal Authentication chain).
 ///
-/// Returns `("<content label>", "<note or empty>")`. Unknown
-/// DG numbers (none defined past 16) get a generic label.
-const fn dg_content(n: u32) -> (&'static str, &'static str) {
+/// Match the closed set decoded from EF.SOD.
+const fn dg_content(n: DataGroupNumber) -> (&'static str, &'static str) {
     match n {
-        1 => ("MRZ", ""),
-        2 => ("face biometric image", ""),
-        3 => (
+        DataGroupNumber::Dg1 => ("MRZ", ""),
+        DataGroupNumber::Dg2 => ("face biometric image", ""),
+        DataGroupNumber::Dg3 => (
             "fingerprints",
             "EAC-protected -- needs Terminal Authentication",
         ),
-        4 => ("iris", "EAC-protected -- needs Terminal Authentication"),
-        5 => ("displayed portrait", ""),
-        6 => ("reserved", ""),
-        7 => ("signature / mark image", ""),
-        8 => ("data features", ""),
-        9 => ("structure features", ""),
-        10 => ("substance features", ""),
-        11 => ("additional personal details", ""),
-        12 => ("additional document details", ""),
-        13 => ("issuer-defined optional", ""),
-        14 => ("security options (CA / PACE info)", ""),
-        15 => ("Active Authentication public key", ""),
-        16 => ("person to notify / emergency contact", ""),
-        _ => ("unknown / vendor-defined", ""),
+        DataGroupNumber::Dg4 => ("iris", "EAC-protected -- needs Terminal Authentication"),
+        DataGroupNumber::Dg5 => ("displayed portrait", ""),
+        DataGroupNumber::Dg6 => ("reserved", ""),
+        DataGroupNumber::Dg7 => ("signature / mark image", ""),
+        DataGroupNumber::Dg8 => ("data features", ""),
+        DataGroupNumber::Dg9 => ("structure features", ""),
+        DataGroupNumber::Dg10 => ("substance features", ""),
+        DataGroupNumber::Dg11 => ("additional personal details", ""),
+        DataGroupNumber::Dg12 => ("additional document details", ""),
+        DataGroupNumber::Dg13 => ("issuer-defined optional", ""),
+        DataGroupNumber::Dg14 => ("security options (CA / PACE info)", ""),
+        DataGroupNumber::Dg15 => ("Active Authentication public key", ""),
+        DataGroupNumber::Dg16 => ("person to notify / emergency contact", ""),
     }
 }
 
 /// Width to left-pad DG11 / DG12 field labels in the dump.
 /// Sized to the longest expected label
-/// (`"personalisation device (0x5F56)"` = 31 chars), plus a
+/// (the personalisation device field), plus a
 /// small headroom so future additions slot in without
 /// re-aligning the whole block.
 const DG_DUMP_LABEL_WIDTH: usize = 33;
@@ -599,67 +597,95 @@ fn write_dg_image(
 /// explicitly so an operator can see what *this* card carries
 /// versus what the spec permits.
 fn write_dg11(f: &mut fmt::Formatter<'_>, dg11: Option<&AdditionalPersonalData>) -> fmt::Result {
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const FULL_NAME: &str = "full name (0x5F0E)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const PERSONAL_NUMBER: &str = "personal number (0x5F10)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const FULL_DOB: &str = "full DoB (0x5F2B)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const PLACE_OF_BIRTH: &str = "place of birth (0x5F11)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const PERMANENT_ADDRESS: &str = "permanent address (0x5F42)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const TELEPHONE: &str = "telephone (0x5F12)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const PROFESSION: &str = "profession (0x5F13)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const TITLE: &str = "title (0x5F14)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const PERSONAL_SUMMARY: &str = "personal summary (0x5F15)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const CUSTODY_INFO: &str = "custody info (0x5F18)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const OTHER_NAMES: &str = "other names (0x5F0F)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const OTHER_TD_NUMBERS: &str = "other TD numbers (0x5F17)";
+    /// ICAO 9303-10, DG11 data element and BER tag.
+    const PROOF_OF_CITIZENSHIP: &str = "proof of citizenship (0x5F16)";
     writeln!(f)?;
     writeln!(f, "DG11 -- additional personal data:")?;
     let Some(p) = dg11 else {
         writeln!(f, "  {DG_NOT_READ}")?;
         return Ok(());
     };
+    CardEmrtdHelpers::write_dg_field(f, FULL_NAME, p.full_name.as_ref().map(AsRef::as_ref))?;
     CardEmrtdHelpers::write_dg_field(
         f,
-        "full name (0x5F0E)",
-        p.full_name.as_ref().map(AsRef::as_ref),
-    )?;
-    CardEmrtdHelpers::write_dg_field(
-        f,
-        "personal number (0x5F10)",
+        PERSONAL_NUMBER,
         p.personal_number.as_ref().map(AsRef::as_ref),
     )?;
-    write_dg_display(f, "full DoB (0x5F2B)", p.full_date_of_birth.as_ref())?;
+    write_dg_display(f, FULL_DOB, p.full_date_of_birth.as_ref())?;
     CardEmrtdHelpers::write_dg_field(
         f,
-        "place of birth (0x5F11)",
+        PLACE_OF_BIRTH,
         p.place_of_birth.as_ref().map(AsRef::as_ref),
     )?;
     CardEmrtdHelpers::write_dg_field(
         f,
-        "permanent address (0x5F42)",
+        PERMANENT_ADDRESS,
         p.permanent_address.as_ref().map(AsRef::as_ref),
     )?;
+    CardEmrtdHelpers::write_dg_field(f, TELEPHONE, p.telephone.as_ref().map(AsRef::as_ref))?;
+    CardEmrtdHelpers::write_dg_field(f, PROFESSION, p.profession.as_ref().map(AsRef::as_ref))?;
+    CardEmrtdHelpers::write_dg_field(f, TITLE, p.title.as_ref().map(AsRef::as_ref))?;
     CardEmrtdHelpers::write_dg_field(
         f,
-        "telephone (0x5F12)",
-        p.telephone.as_ref().map(AsRef::as_ref),
-    )?;
-    CardEmrtdHelpers::write_dg_field(
-        f,
-        "profession (0x5F13)",
-        p.profession.as_ref().map(AsRef::as_ref),
-    )?;
-    CardEmrtdHelpers::write_dg_field(f, "title (0x5F14)", p.title.as_ref().map(AsRef::as_ref))?;
-    CardEmrtdHelpers::write_dg_field(
-        f,
-        "personal summary (0x5F15)",
+        PERSONAL_SUMMARY,
         p.personal_summary.as_ref().map(AsRef::as_ref),
     )?;
     CardEmrtdHelpers::write_dg_field(
         f,
-        "custody info (0x5F18)",
+        CUSTODY_INFO,
         p.custody_information.as_ref().map(AsRef::as_ref),
     )?;
-    write_dg_list(f, "other names (0x5F0F)", &p.other_names)?;
-    write_dg_list(f, "other TD numbers (0x5F17)", &p.other_td_numbers)?;
-    write_dg_image(
-        f,
-        "proof of citizenship (0x5F16)",
-        p.proof_of_citizenship.as_ref(),
-    )?;
+    write_dg_list(f, OTHER_NAMES, &p.other_names)?;
+    write_dg_list(f, OTHER_TD_NUMBERS, &p.other_td_numbers)?;
+    write_dg_image(f, PROOF_OF_CITIZENSHIP, p.proof_of_citizenship.as_ref())?;
     Ok(())
 }
 
 /// Dump every DG12 field defined by ICAO 9303-10 Table 73,
 /// present-or-absent.
 fn write_dg12(f: &mut fmt::Formatter<'_>, dg12: Option<&AdditionalDocumentData>) -> fmt::Result {
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const ISSUING_AUTHORITY: &str = "issuing authority (0x5F19)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const DATE_OF_ISSUE: &str = "date of issue (0x5F26)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const ENDORSEMENTS: &str = "endorsements (0x5F1B)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const TAX_EXIT: &str = "tax/exit (0x5F1C)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const OTHER_PERSONS: &str = "other persons (0x5F1A)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const PERSONALISATION_TIME: &str = "personalisation time (0x5F55)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const PERSONALISATION_DEVICE: &str = "personalisation device (0x5F56)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const IMAGE_FRONT: &str = "image front (0x5F1D)";
+    /// ICAO 9303-10, DG12 data element and BER tag.
+    const IMAGE_REAR: &str = "image rear (0x5F1E)";
     writeln!(f)?;
     writeln!(f, "DG12 -- additional document data:")?;
     let Some(d) = dg12 else {
@@ -668,39 +694,27 @@ fn write_dg12(f: &mut fmt::Formatter<'_>, dg12: Option<&AdditionalDocumentData>)
     };
     CardEmrtdHelpers::write_dg_field(
         f,
-        "issuing authority (0x5F19)",
+        ISSUING_AUTHORITY,
         d.issuing_authority.as_ref().map(AsRef::as_ref),
     )?;
-    write_dg_display(f, "date of issue (0x5F26)", d.date_of_issue.as_ref())?;
+    write_dg_display(f, DATE_OF_ISSUE, d.date_of_issue.as_ref())?;
+    CardEmrtdHelpers::write_dg_field(f, ENDORSEMENTS, d.endorsements.as_ref().map(AsRef::as_ref))?;
+    CardEmrtdHelpers::write_dg_field(f, TAX_EXIT, d.tax_exit.as_ref().map(AsRef::as_ref))?;
+    write_dg_list(f, OTHER_PERSONS, &d.other_persons)?;
+    write_dg_display(f, PERSONALISATION_TIME, d.personalisation_time.as_ref())?;
     CardEmrtdHelpers::write_dg_field(
         f,
-        "endorsements (0x5F1B)",
-        d.endorsements.as_ref().map(AsRef::as_ref),
-    )?;
-    CardEmrtdHelpers::write_dg_field(
-        f,
-        "tax/exit (0x5F1C)",
-        d.tax_exit.as_ref().map(AsRef::as_ref),
-    )?;
-    write_dg_list(f, "other persons (0x5F1A)", &d.other_persons)?;
-    write_dg_display(
-        f,
-        "personalisation time (0x5F55)",
-        d.personalisation_time.as_ref(),
-    )?;
-    CardEmrtdHelpers::write_dg_field(
-        f,
-        "personalisation device (0x5F56)",
+        PERSONALISATION_DEVICE,
         d.personalisation_device_serial.as_ref().map(AsRef::as_ref),
     )?;
-    write_dg_image(f, "image front (0x5F1D)", d.image_front.as_ref())?;
-    write_dg_image(f, "image rear (0x5F1E)", d.image_rear.as_ref())?;
+    write_dg_image(f, IMAGE_FRONT, d.image_front.as_ref())?;
+    write_dg_image(f, IMAGE_REAR, d.image_rear.as_ref())?;
     Ok(())
 }
 
 /// Render the cross-correlation report between the three name
 /// forms a FINEID card may carry: cert subject DN (preflight
-/// identity), DG11 0x5F0E, DG1 MRZ.
+/// identity), DG11 full name, DG1 MRZ.
 ///
 /// Lines emit one of:
 ///   - `ok` -- both sources present and they agree
@@ -884,7 +898,7 @@ mod tests {
         // still appear in the output, labelled <absent> / <none>.
         let dg11 = AdditionalPersonalData::default();
         let out = format!("{}", DumpDg11(Some(&dg11)));
-        for label in [
+        const EXPECTED_FIELDS: &[&str] = &[
             "full name (0x5F0E)",
             "personal number (0x5F10)",
             "full DoB (0x5F2B)",
@@ -898,7 +912,8 @@ mod tests {
             "other names (0x5F0F)",
             "other TD numbers (0x5F17)",
             "proof of citizenship (0x5F16)",
-        ] {
+        ];
+        for &label in EXPECTED_FIELDS {
             check_true(
                 out.contains(label),
                 &format!("DG11 dump missing label {label:?}"),
@@ -916,8 +931,7 @@ mod tests {
                     .map_err(|e| format!("PlaceOfBirth: {e}"))?,
             ),
             profession: Some(
-                Profession::new("L\u{00e4}\u{00e4}k\u{00e4}ri".to_owned())
-                    .map_err(|e| format!("Profession: {e}"))?,
+                Profession::new("Lääkäri".to_owned()).map_err(|e| format!("Profession: {e}"))?,
             ),
             title: Some(Title::new("Prof.".to_owned()).map_err(|e| format!("Title: {e}"))?),
             other_td_numbers: vec![
@@ -928,7 +942,7 @@ mod tests {
         };
         let out = format!("{}", DumpDg11(Some(&dg11)));
         check_true(out.contains("HELSINKI<UUSIMAA<FIN"), "place_of_birth")?;
-        check_true(out.contains("L\u{00e4}\u{00e4}k\u{00e4}ri"), "profession")?;
+        check_true(out.contains("Lääkäri"), "profession")?;
         check_true(out.contains("Prof."), "title")?;
         // List with one entry renders count + bulletted entry.
         check_true(out.contains("1 entry"), "1 entry")?;
@@ -1009,6 +1023,9 @@ mod tests {
 
     #[test]
     fn dg12_dump_renders_full_set() -> TestResult {
+        const ISSUING_AUTHORITY: &str = "issuing authority (0x5F19)";
+        const DATE_OF_ISSUE: &str = "date of issue (0x5F26)";
+        const ENDORSEMENTS: &str = "endorsements (0x5F1B)";
         let dg12 = AdditionalDocumentData {
             issuing_authority: Some(
                 IssuingAuthority::new("DVV".to_owned())
@@ -1027,15 +1044,9 @@ mod tests {
         };
         let out = format!("{}", DumpDg12(Some(&dg12)));
         check_true(out.contains("DG12 -- additional document data:"), "header")?;
-        check_true(
-            out.contains("issuing authority (0x5F19)"),
-            "label issuing authority",
-        )?;
+        check_true(out.contains(ISSUING_AUTHORITY), "label issuing authority")?;
         check_true(out.contains("DVV"), "DVV")?;
-        check_true(
-            out.contains("date of issue (0x5F26)"),
-            "label date of issue",
-        )?;
+        check_true(out.contains(DATE_OF_ISSUE), "label date of issue")?;
         // IssueDate Display renders ISO 8601 form, not the
         // on-card YYYYMMDD shape.
         check_true(out.contains("2021-01-01"), "iso date")?;
@@ -1043,7 +1054,7 @@ mod tests {
         check_true(out.contains("- KORHONEN<MAIJA"), "KORHONEN")?;
         check_true(out.contains("- SMITH<JOHN"), "SMITH")?;
         // Absent fields still appear.
-        check_true(out.contains("endorsements (0x5F1B)"), "endorsements")?;
+        check_true(out.contains(ENDORSEMENTS), "endorsements")?;
         check_true(out.contains("<absent>"), "<absent>")
     }
 }

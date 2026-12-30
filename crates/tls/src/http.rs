@@ -181,10 +181,10 @@ mod tests {
             );
         }
 
+        const LOCATION_WITH_NUL: &[u8] =
+            b"HTTP/1.1 302 Found\r\nLocation: https://example.com/\0bad\r\n\r\n";
         assert_eq!(
-            parse_response(
-                b"HTTP/1.1 302 Found\r\nLocation: https://example.com/\0bad\r\n\r\n".to_vec()
-            ),
+            parse_response(LOCATION_WITH_NUL.to_vec()),
             Err(HttpParseError::MalformedHeader)
         );
     }

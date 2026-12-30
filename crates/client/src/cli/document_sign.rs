@@ -1082,17 +1082,19 @@ mod tests {
 
     #[test]
     fn a_mixed_set_is_signed_into_one_container() -> TestResult {
-        let a = DocumentSignArgs::parse(argv(&[PDF, TEXT]))?;
-        check(&a.inputs.len(), &2, "input count")?;
+        let inputs = [PDF, TEXT];
+        let a = DocumentSignArgs::parse(argv(&inputs))?;
+        check(&a.inputs.len(), &inputs.len(), "input count")?;
         check(&a.format, &Format::AsicEXades, "format")
     }
 
     #[test]
     fn several_pdfs_are_signed_one_by_one() -> TestResult {
-        let a = DocumentSignArgs::parse(argv(&[PDF, "/documents/Another.pdf"]))?;
+        let pdfs = [PDF, "/documents/Another.pdf"];
+        let a = DocumentSignArgs::parse(argv(&pdfs))?;
         check(&a.format, &Format::Pades, "all PDFs stay PAdES")?;
         let jobs = jobs_for(a.format, a.inputs, a.output, signed_at()?);
-        check(&jobs.len(), &2, "one document per PDF")?;
+        check(&jobs.len(), &pdfs.len(), "one document per PDF")?;
         check(
             &jobs[1].output.path(None),
             &PathBuf::from("/documents/Another-signed-2001-02-03T04-05-06Z.pdf"),
@@ -1102,7 +1104,7 @@ mod tests {
             DocumentSignArgs::parse(argv(&[PDF, "/documents/Another.pdf", "--format", "asice"]))?;
         let jobs = jobs_for(a.format, a.inputs, a.output, signed_at()?);
         check(&jobs.len(), &1, "asked for, the PDFs share one container")?;
-        check(&jobs[0].inputs.len(), &2, "both inside")
+        check(&jobs[0].inputs.len(), &pdfs.len(), "both inside")
     }
 
     #[test]
@@ -1255,8 +1257,9 @@ mod tests {
 
     #[test]
     fn archive_level_does_not_count_outer_token_as_another_authority() -> TestResult {
+        const SIGNATURE_AND_ARCHIVE_TOKENS: usize = 2;
         check(
-            &describe_level(2, true, true),
+            &describe_level(SIGNATURE_AND_ARCHIVE_TOKENS, true, true),
             &"B-LTA (time attested by 1 timestamp authority, evidence embedded, plus one archive timestamp)".to_owned(),
             "one signature token plus one archive token",
         )
@@ -1346,7 +1349,12 @@ mod tests {
             DEFAULT_TIMESTAMP_AUTHORITY,
         ]))?;
         // One named, one custom, and one duplicate of the set.
-        check(&a.timestamp_authorities.len(), &2, "no duplicate")?;
+        const DISTINCT_AUTHORITIES: usize = 2;
+        check(
+            &a.timestamp_authorities.len(),
+            &DISTINCT_AUTHORITIES,
+            "no duplicate",
+        )?;
         check(
             &a.timestamp_authorities[1].as_str(),
             &"http://tsa.example/tsa",

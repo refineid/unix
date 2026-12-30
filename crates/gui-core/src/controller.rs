@@ -725,7 +725,7 @@ impl RefineIdController {
             }
             attempt += 1;
             thread::sleep(wait);
-            wait = wait.saturating_mul(2);
+            wait = wait.saturating_add(wait);
             if refineid_pcsc::presence_signature().is_ok_and(|now| now != signature) {
                 return inspection;
             }
@@ -1595,36 +1595,35 @@ fn validate_gui_pin(bytes: &[u8], label: &str) -> Result<(), String> {
     if !bytes.iter().all(u8::is_ascii_digit) {
         return Err(format!("{label} must contain digits only"));
     }
-    if bytes.len() >= 2 && is_predictable_pin(bytes) {
+    if is_predictable_pin(bytes) {
         return Err(format!("{label} is too easy to guess"));
     }
     Ok(())
 }
 
 fn is_predictable_pin(pin: &[u8]) -> bool {
-    if DENIED_PINS.contains(&pin) {
-        return true;
+    if pin.len() <= 1 {
+        return false;
     }
-    if pin.windows(2).all(|w| w[0] == w[1]) {
-        return true;
-    }
-    if pin.windows(2).all(|w| w[0] + 1 == w[1]) {
-        return true;
-    }
-    if pin.windows(2).all(|w| w[0].saturating_sub(1) == w[1]) {
-        return true;
-    }
-    false
+    DENIED_PINS.contains(&pin)
+        || pin.array_windows().all(|[a, b]| a == b)
+        || pin
+            .array_windows()
+            .all(|[a, b]| a.checked_add(1) == Some(*b))
+        || pin
+            .array_windows()
+            .all(|[a, b]| a.checked_sub(1) == Some(*b))
 }
 
 fn card_key(card: &CardCheckReport) -> String {
+    const FIELD_SEPARATOR: char = '\u{1f}';
     card.token_info
         .as_ref()
         .and_then(TokenInfo::serial_number_hex)
         .map_or_else(
             || {
                 format!(
-                    "fallback:{}\u{1f}{}",
+                    "fallback:{}{FIELD_SEPARATOR}{}",
                     card.identity.person_string(),
                     card.atr_hex
                 )
@@ -1761,7 +1760,7 @@ mod tests {
         const TAG_SEQUENCE: u8 = 0x30;
         const TAG_INTEGER: u8 = 0x02;
         const TAG_OCTET_STRING: u8 = 0x04;
-        const VERSION_V1: [u8; 3] = [TAG_INTEGER, 1, 0];
+        const VERSION_V1: &[u8] = &[TAG_INTEGER, 1, 0];
         const TLV_HEADER_BYTES: usize = 2;
         let serial_len = u8::try_from(serial_bytes.len()).expect("short synthetic serial");
         let tlv_header_u8 = u8::try_from(TLV_HEADER_BYTES).expect("small header");
@@ -1769,7 +1768,7 @@ mod tests {
         let seq_len = version_len_u8 + tlv_header_u8 + serial_len;
         let mut der = Vec::with_capacity(usize::from(seq_len) + TLV_HEADER_BYTES);
         der.extend_from_slice(&[TAG_SEQUENCE, seq_len]);
-        der.extend_from_slice(&VERSION_V1);
+        der.extend_from_slice(VERSION_V1);
         der.extend_from_slice(&[TAG_OCTET_STRING, serial_len]);
         der.extend_from_slice(serial_bytes);
         TokenInfo::parse(&der).expect("valid synthetic TokenInfo")

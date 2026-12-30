@@ -88,8 +88,10 @@ impl<T: CardTransport> CardTransport for ApduTraceTransport<T> {
         self.step = self.step.wrapping_add(1);
         let step_str = format!("{}", self.step);
         let bytes = apdu.as_bytes();
-        let header_len = bytes.len().min(4);
-        let header_hex = hex::encode(&bytes[..header_len]);
+        // Never substitute a partial header or data bytes for CLA/INS/P1/P2.
+        let header_hex = bytes
+            .first_chunk::<{ refineid_apdu::command::APDU_HEADER_LEN }>()
+            .map_or_else(|| REDACTED_CREDENTIAL_HEADER.to_owned(), hex::encode);
         crate::events::CardActivateApduTx {
             step: &step_str,
             header_hex: &header_hex,

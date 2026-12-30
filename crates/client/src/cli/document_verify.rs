@@ -1182,7 +1182,12 @@ reason: trusted lists not fetched: nothing can be anchored
             &Some(r"signer: SURNAME\x0aGIVEN\x0d\x00"),
             "escaped signer line",
         )?;
-        check(&out.lines().count(), &4_usize, "four lines")
+        const SINGLE_SIGNER_LINES: usize = 4;
+        check(
+            &out.lines().count(),
+            &SINGLE_SIGNER_LINES,
+            "no injected lines",
+        )
     }
 
     #[test]
