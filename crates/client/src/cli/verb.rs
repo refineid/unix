@@ -67,6 +67,8 @@ pub enum VerbTag {
     PinChange,
     /// `pin unblock 1|2` -- PUK-driven unblock of a PIN.
     PinUnblock,
+    /// Inspect the Android NFC reader over adb.
+    AndroidNfc,
     /// `reader keyboard` -- ACS reader host-interface
     /// (keyboard wedge) status / control.
     ReaderKeyboard,
@@ -110,6 +112,7 @@ impl VerbTag {
             Self::PinActivate => "pin activate",
             Self::PinChange => "pin change",
             Self::PinUnblock => "pin unblock",
+            Self::AndroidNfc => "android nfc",
             Self::ReaderKeyboard => "reader keyboard",
             Self::ReaderMode => "reader mode",
             Self::Verify => "verify",
@@ -147,6 +150,7 @@ impl VerbTag {
         Self::Verify,
         Self::CertShow,
         Self::CertChain,
+        Self::AndroidNfc,
         Self::ReaderKeyboard,
         Self::ReaderMode,
     ];
@@ -176,6 +180,7 @@ impl VerbTag {
             Self::Verify => "verify a raw signature offline",
             Self::CertShow => "print a certificate",
             Self::CertChain => "walk a certificate chain to its root",
+            Self::AndroidNfc => "inspect NFC on an Android development phone",
             Self::ReaderKeyboard => "show or set an ACS reader's keyboard mode",
             Self::ReaderMode => "show or set ACR1581 contact and NFC sharing",
         }
@@ -206,6 +211,7 @@ impl VerbTag {
             Self::Verify => super::verify::HELP,
             Self::CertShow => super::cert_show::HELP,
             Self::CertChain => super::cert_chain::HELP,
+            Self::AndroidNfc => super::android_nfc::HELP,
             Self::ReaderKeyboard => super::reader_keyboard::HELP,
             Self::ReaderMode => super::reader_mode::HELP,
         }
@@ -282,6 +288,12 @@ impl VerbTag {
             Self::PinActivate => Verb::PinActivate(super::pin_activate::ActivateArgs::parse(rest)?),
             Self::PinChange => Verb::PinChange(super::pin_change::ChangePinArgs::parse(rest)?),
             Self::PinUnblock => Verb::PinUnblock(super::pin_unblock::UnblockPinArgs::parse(rest)?),
+            Self::AndroidNfc => {
+                if let Some(got) = rest.into_vec().into_iter().next() {
+                    return Err(super::ArgParseError::Unexpected { cmd: self, got });
+                }
+                Verb::AndroidNfc
+            }
             Self::ReaderMode => Verb::ReaderMode(super::reader_mode::ReaderModeArgs::parse(rest)?),
             Self::ReaderKeyboard => {
                 Verb::ReaderKeyboard(super::reader_keyboard::ReaderKeyboardArgs::parse(rest)?)
@@ -337,7 +349,9 @@ pub enum Verb {
     PinChange(super::pin_change::ChangePinArgs),
     /// `pin unblock 1|2` (slot inside `UnblockPinArgs::slot`).
     PinUnblock(super::pin_unblock::UnblockPinArgs),
-    /// `reader keyboard` -- ACS reader host-interface control.
+    /// Query the debug app on an Android phone.
+    AndroidNfc,
+    /// Control the reader keyboard.
     ReaderKeyboard(super::reader_keyboard::ReaderKeyboardArgs),
     /// ACS contact and contactless interface sharing.
     ReaderMode(super::reader_mode::ReaderModeArgs),
@@ -382,6 +396,7 @@ impl Verb {
             Self::PinActivate(_) => VerbTag::PinActivate,
             Self::PinChange(_) => VerbTag::PinChange,
             Self::PinUnblock(_) => VerbTag::PinUnblock,
+            Self::AndroidNfc => VerbTag::AndroidNfc,
             Self::ReaderKeyboard(_) => VerbTag::ReaderKeyboard,
             Self::ReaderMode(_) => VerbTag::ReaderMode,
             Self::Verify(_) => VerbTag::Verify,
@@ -414,6 +429,7 @@ impl Verb {
             Self::PinActivate(a) => a.run(verbose),
             Self::PinChange(a) => a.run(verbose),
             Self::PinUnblock(a) => a.run(verbose),
+            Self::AndroidNfc => super::android_nfc::run(verbose),
             Self::ReaderKeyboard(a) => a.run(verbose),
             Self::ReaderMode(a) => a.run(verbose),
             Self::Verify(a) => a.run(),
@@ -819,6 +835,7 @@ mod tests {
                 vec!["v", "--cert", "/c", "--in", "/i", "--sig", "/s"],
                 VerbTag::Verify,
             ),
+            (vec!["android", "nfc"], VerbTag::AndroidNfc),
             (vec!["r", "k"], VerbTag::ReaderKeyboard),
             (vec!["r", "m"], VerbTag::ReaderMode),
             (vec!["card", "em"], VerbTag::CardEmrtd),

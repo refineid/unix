@@ -677,6 +677,13 @@ Keyboard and card reader.
 .It Cm off
 Card reader only.
 .El
+.It Cm android nfc
+Show a snapshot of the foreground RefineID debug app's NFC reader using
+.Xr adb 1 .
+With multiple transports, select one with
+.Ev ANDROID_SERIAL .
+The command sends no card commands.
+A known profile is a display hint and does not establish identity.
 .It Xo
 .Cm reader mode
 .Op Cm status | share | exclusive

@@ -13,6 +13,7 @@ Unix-specific citations live in
 This repository ships three user-facing components:
 
 - **`refineid`** — command-line tool: card readout, eMRTD inspection,
+  [Android NFC diagnostics](Documentation/architecture/command-line.md#android-nfc-inspection),
   PIN management, qualified document signing (PAdES / CAdES / ASiC-E with
   RFC 3161 timestamps and EU Trusted List validation), revocation checks,
   [SCS localhost bridge](Documentation/architecture/scs.md), and Web eID native host. See

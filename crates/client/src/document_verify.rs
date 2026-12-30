@@ -69,11 +69,11 @@ pub fn verify_file(
         path: path.to_path_buf(),
         failure,
     };
-    let bytes = std::fs::read(path).map_err(|source| DocumentVerifyError::Read {
+    let input = std::fs::File::open(path).map_err(|source| DocumentVerifyError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    let file = DocumentFile::from_file(bytes).map_err(failure)?;
+    let file = DocumentFile::from_file(input).map_err(failure)?;
     let report = refineid_doc_sign::verification::verify(&file, anchors, now).map_err(failure)?;
     crate::doc_sign_http::install();
     Ok(report.with_live_revocation(|signature| live_revocation(signature, anchors, now)))

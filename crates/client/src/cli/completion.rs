@@ -356,6 +356,10 @@ pub const fn arguments(tag: VerbTag) -> Arguments {
                 },
             ],
         },
+        VerbTag::AndroidNfc => Arguments {
+            positionals: &[],
+            options: &[],
+        },
         VerbTag::ReaderMode => Arguments {
             positionals: &[Positional {
                 name: "mode",
@@ -394,6 +398,7 @@ fn group_summary(group: &str) -> Option<&'static str> {
 
 /// The groups whose listing line is not any one command's summary.
 const GROUP_SUMMARIES: &[(&str, &str)] = &[
+    ("android", "inspect the Android development app"),
     (
         "reader",
         "configure reader keyboard and contact/NFC sharing",
