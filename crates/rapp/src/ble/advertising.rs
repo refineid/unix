@@ -366,7 +366,8 @@ pub(crate) mod fixtures {
     pub(crate) fn address(text: &str) -> [u8; BD_ADDR_SIZE] {
         let mut octets = [0u8; BD_ADDR_SIZE];
         for (slot, part) in octets.iter_mut().rev().zip(text.split(':')) {
-            *slot = u8::from_str_radix(part, 16).expect("a synthetic address");
+            const ADDRESS_HEX_RADIX: u32 = 16;
+            *slot = u8::from_str_radix(part, ADDRESS_HEX_RADIX).expect("a synthetic address");
         }
         octets
     }

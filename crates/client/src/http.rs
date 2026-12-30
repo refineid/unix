@@ -26,7 +26,7 @@
 use alloc::fmt;
 use core::time::Duration;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpStream};
 
 use hickory_resolver::Resolver;
 use hickory_resolver::config::ResolveHosts;
@@ -297,7 +297,26 @@ pub(crate) fn post_to(
 /// Redirect statuses worth following for a `GET` of a static file
 /// (RFC 9110 sec.15.4). 303 is absent: it means "fetch something else
 /// with GET", which for a certificate URL is not the certificate.
-const REDIRECT_CODES: [u16; 4] = [301, 302, 307, 308];
+// RFC 9110 §15.4, redirect status codes.
+const MOVED_PERMANENTLY: u16 = 301;
+const FOUND: u16 = 302;
+const REDIRECT_CODES: &[u16] = &[
+    MOVED_PERMANENTLY,
+    FOUND,
+    TEMPORARY_REDIRECT,
+    PERMANENT_REDIRECT,
+];
+/// RFC 9110 sections 15.4.8 and 15.4.9 preserve POST and its body.
+const TEMPORARY_REDIRECT: u16 = 307;
+const PERMANENT_REDIRECT: u16 = 308;
+/// RFC 9110 section 15.3, the successful class begins with OK.
+const HTTP_OK: u16 = 200;
+/// RFC 9110 section 15.4, first code outside the successful class.
+const HTTP_REDIRECTION: u16 = 300;
+
+const fn successful_status(code: u16) -> bool {
+    code >= HTTP_OK && code < HTTP_REDIRECTION
+}
 
 /// POST `body` to `url` with the supplied `content_type` header
 /// (e.g. `application/ocsp-request`). Returns the response body
@@ -365,7 +384,7 @@ struct ExchangeResponse {
 
 impl ExchangeResponse {
     const fn is_success(&self) -> bool {
-        self.code >= 200 && self.code < 300
+        successful_status(self.code)
     }
 }
 
@@ -435,7 +454,7 @@ fn post_for(
         // Only 307 and 308 explicitly preserve the request method and
         // body. Replaying an OCSP or timestamp POST as a GET after
         // 301/302 is neither useful nor unambiguous.
-        if !matches!(response.code, 307 | 308) {
+        if !matches!(response.code, TEMPORARY_REDIRECT | PERMANENT_REDIRECT) {
             return Err(response.into_error());
         }
         if followed == maximum {
@@ -511,7 +530,7 @@ fn get_once(
         user_agent,
     ) {
         Ok(body) => Ok(ExchangeResponse {
-            code: 200,
+            code: HTTP_OK,
             reason: "OK".to_owned(),
             location: None,
             body,
@@ -561,7 +580,7 @@ fn post_once(
         user_agent,
     ) {
         Ok(body) => Ok(ExchangeResponse {
-            code: 200,
+            code: HTTP_OK,
             reason: "OK".to_owned(),
             location: None,
             body,
@@ -903,124 +922,19 @@ fn looks_like_numeric_address(host: &str) -> bool {
         || host.starts_with("0x")
 }
 
-const fn is_public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => is_public_ipv4(address),
-        IpAddr::V6(address) => is_public_ipv6(address),
-    }
-}
-
-const fn is_public_ipv4(address: Ipv4Addr) -> bool {
-    let [first, second, third, _fourth] = address.octets();
-    if first == 0 || first == 10 || first == 127 || first >= 224 {
+fn is_public(address: IpAddr) -> bool {
+    use refineid_doc_sign::http::{embedded_ipv4, is_non_public};
+    if is_non_public(address) {
         return false;
     }
-    if first == 100 && second >= 64 && second <= 127 {
-        return false;
-    }
-    if first == 169 && second == 254 {
-        return false;
-    }
-    if first == 172 && second >= 16 && second <= 31 {
-        return false;
-    }
-    if first == 192 && (second == 0 || second == 168) {
-        return false;
-    }
-    if first == 198 && (second == 18 || second == 19) {
-        return false;
-    }
-    // RFC 5737 documentation networks.
-    if (first == 192 && second == 0 && third == 2)
-        || (first == 198 && second == 51 && third == 100)
-        || (first == 203 && second == 0 && third == 113)
-    {
-        return false;
-    }
-    true
-}
-
-const fn is_public_ipv6(address: Ipv6Addr) -> bool {
-    let bytes = address.octets();
-    if address.is_unspecified() || address.is_loopback() {
-        return false;
-    }
-
-    // IPv4-compatible, IPv4-mapped, well-known NAT64 and 6to4 forms
-    // carry a destination that must be classified as IPv4 rather than
-    // accepted because its outer address looks global.
-    if let Some(embedded) = embedded_ipv4(bytes) {
-        return is_public_ipv4(embedded);
-    }
-
-    let first = bytes[0];
-    let second = bytes[1];
-    if first == 252 || first == 253 || first == 255 {
-        return false;
-    }
-    if first == 254 && second >= 128 {
-        return false;
-    }
-    if bytes[0] == 32 && bytes[1] == 1 && bytes[2] == 13 && bytes[3] == 184 {
-        return false;
-    }
-    // RFC 8215 local-use translation prefix 64:ff9b:1::/48.
-    if bytes[0] == 0
-        && bytes[1] == 100
-        && bytes[2] == 255
-        && bytes[3] == 155
-        && bytes[4] == 0
-        && bytes[5] == 1
-    {
-        return false;
-    }
-    true
-}
-
-const fn embedded_ipv4(bytes: [u8; 16]) -> Option<Ipv4Addr> {
-    let compatible = bytes[0] == 0
-        && bytes[1] == 0
-        && bytes[2] == 0
-        && bytes[3] == 0
-        && bytes[4] == 0
-        && bytes[5] == 0
-        && bytes[6] == 0
-        && bytes[7] == 0
-        && bytes[8] == 0
-        && bytes[9] == 0
-        && bytes[10] == 0
-        && bytes[11] == 0;
-    let mapped = bytes[0] == 0
-        && bytes[1] == 0
-        && bytes[2] == 0
-        && bytes[3] == 0
-        && bytes[4] == 0
-        && bytes[5] == 0
-        && bytes[6] == 0
-        && bytes[7] == 0
-        && bytes[8] == 0
-        && bytes[9] == 0
-        && bytes[10] == 255
-        && bytes[11] == 255;
-    let nat64 = bytes[0] == 0
-        && bytes[1] == 100
-        && bytes[2] == 255
-        && bytes[3] == 155
-        && bytes[4] == 0
-        && bytes[5] == 0
-        && bytes[6] == 0
-        && bytes[7] == 0
-        && bytes[8] == 0
-        && bytes[9] == 0
-        && bytes[10] == 0
-        && bytes[11] == 0;
-    if compatible || mapped || nat64 {
-        return Some(Ipv4Addr::new(bytes[12], bytes[13], bytes[14], bytes[15]));
-    }
-    if bytes[0] == 32 && bytes[1] == 2 {
-        return Some(Ipv4Addr::new(bytes[2], bytes[3], bytes[4], bytes[5]));
-    }
-    None
+    // Unix certificate fetches also reserve the entire enclosing block
+    // around the IETF protocol assignments (RFC 6890 section 2.2).
+    const UNIX_RESERVED_V4_PREFIX: &[u8] = &[192, 0];
+    let destination = match address {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(ip) => embedded_ipv4(ip),
+    };
+    !destination.is_some_and(|ip| ip.octets().starts_with(UNIX_RESERVED_V4_PREFIX))
 }
 
 #[cfg(feature = "https")]
@@ -1156,12 +1070,6 @@ impl HttpHelpers {
     /// gets a partial response. 4xx/5xx and unknown status
     /// classes return [`HttpError::HttpStatus`].
     fn read_response<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, HttpError> {
-        /// Inclusive lower bound of HTTP success-class status
-        /// codes (RFC 9110 §15.3).
-        const HTTP_SUCCESS_MIN: u16 = 200;
-        /// Exclusive upper bound of HTTP success-class status
-        /// codes (300 = first redirection-class code).
-        const HTTP_SUCCESS_END: u16 = 300;
         /// Maximum bytes permitted for the HTTP status line.
         const MAX_STATUS_LINE_BYTES: usize = 8192;
         /// Maximum bytes permitted for a single HTTP header line.
@@ -1176,20 +1084,20 @@ impl HttpHelpers {
         let _read_bytes: usize =
             Self::read_bounded_line(reader, &mut status_line, MAX_STATUS_LINE_BYTES)?;
         let trimmed = status_line.trim_end_matches(['\r', '\n']);
-        let mut parts = trimmed.splitn(3, ' ');
-        let _version = parts
-            .next()
-            .ok_or_else(|| HttpError::BadStatusLine(trimmed.to_owned()))?;
-        let code: u16 = parts
-            .next()
-            .ok_or_else(|| HttpError::BadStatusLine(trimmed.to_owned()))?
-            .parse()
-            // BadStatusLine already carries the original status
-            // line; the ParseIntError text would be redundant.
-            .map_err(|_parse_err: core::num::ParseIntError| {
-                HttpError::BadStatusLine(trimmed.to_owned())
-            })?;
-        let reason = parts.next().unwrap_or("").to_owned();
+        // RFC 9112 section 4. A status is a three-digit token, not
+        // an arbitrary integer with a sign or leading whitespace.
+        const STATUS_DIGITS: usize = 3;
+        let malformed = || HttpError::BadStatusLine(trimmed.to_owned());
+        let (version, status) = trimmed.split_once(' ').ok_or_else(malformed)?;
+        let (digits, reason) = status.split_once(' ').unwrap_or((status, ""));
+        if !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+            || digits.len() != STATUS_DIGITS
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(malformed());
+        }
+        let code = digits.parse::<u16>().map_err(|_| malformed())?;
+        let reason = reason.to_owned();
 
         // Headers.
         let mut content_length: Option<usize> = None;
@@ -1236,7 +1144,7 @@ impl HttpHelpers {
             }
         }
 
-        if !(HTTP_SUCCESS_MIN..HTTP_SUCCESS_END).contains(&code) {
+        if !successful_status(code) {
             return Err(HttpError::HttpStatus {
                 code,
                 reason,
@@ -1376,6 +1284,30 @@ impl HttpHelpers {
 
 #[cfg(test)]
 mod tests {
+    const RESPONSE_LIMIT: usize = 1024;
+    const OVERLONG_LINE: usize = 16 * 1024;
+    const NOT_FOUND: u16 = 404;
+    const TINY_BODY_LIMIT: usize = 10;
+    const HEX_LOOPBACK: &str = "0x7f000001";
+    const AUTHORITY_PORT: u16 = 8318;
+
+    #[test]
+    fn rejects_non_http_or_malformed_status_tokens() {
+        for line in [
+            "not-http 200 OK",
+            "HTTP/1.1 +200 OK",
+            "HTTP/1.1 0200 OK",
+            "HTTP/1.1 20 OK",
+        ] {
+            let response = format!("{line}\r\n\r\n");
+            let mut reader = Cursor::new(response.into_bytes());
+            assert!(matches!(
+                HttpHelpers::read_response(&mut reader, RESPONSE_LIMIT),
+                Err(HttpError::BadStatusLine(_))
+            ));
+        }
+    }
+
     use super::{
         DnssecLookup, Endpoint, HttpError, HttpHelpers, authority_uses_platform_resolver,
         check_redirect, classify_proven_addresses, combine_dnssec_lookups, host_could_be_public,
@@ -1418,7 +1350,7 @@ mod tests {
             &url,
             "application/timestamp-query",
             b"request",
-            1024,
+            RESPONSE_LIMIT,
             "test",
             Some(&auth_header),
         )
@@ -1450,7 +1382,7 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close",
             body,
         );
-        let parsed = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize)?;
+        let parsed = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT)?;
         check(parsed.as_slice(), body, "body")
     }
 
@@ -1459,16 +1391,16 @@ mod tests {
         // Three chunks: 4, 6, 0
         let mut resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
         resp.extend_from_slice(b"4\r\nWiki\r\n6\r\npedia!\r\n0\r\n\r\n");
-        let parsed = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize)?;
+        let parsed = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT)?;
         check(parsed.as_slice(), b"Wikipedia!".as_slice(), "body")
     }
 
     #[test]
     fn rejects_404() -> TestResult {
         let resp = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_vec();
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         match r {
-            Err(HttpError::HttpStatus { code, .. }) => check(&code, &404_u16, "code"),
+            Err(HttpError::HttpStatus { code, .. }) => check(&code, &NOT_FOUND, "code"),
             other => Err(format!("expected HttpStatus, got {other:?}").into()),
         }
     }
@@ -1476,7 +1408,7 @@ mod tests {
     #[test]
     fn rejects_oversized_content_length() -> TestResult {
         let resp = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n".to_vec();
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 10_usize);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), TINY_BODY_LIMIT);
         check_true(
             matches!(r, Err(HttpError::BodyTooLarge { .. })),
             "BodyTooLarge",
@@ -1486,7 +1418,7 @@ mod tests {
     #[test]
     fn rejects_unknown_body_length() -> TestResult {
         let resp = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello".to_vec();
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         check_true(
             matches!(r, Err(HttpError::UnknownBodyLength)),
             "UnknownBodyLength",
@@ -1497,14 +1429,14 @@ mod tests {
     fn case_insensitive_header_names() -> TestResult {
         let body: &[u8] = b"abc";
         let resp = synthetic_response("HTTP/1.1 200 OK\r\nCONTENT-LENGTH: 3", body);
-        let parsed = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize)?;
+        let parsed = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT)?;
         check(parsed.as_slice(), body, "body")
     }
 
     #[test]
     fn chunked_oversized_single_header_rejected_before_read() -> TestResult {
         let resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffff\r\n".to_vec();
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         check_true(
             matches!(r, Err(HttpError::BodyTooLarge { .. })),
             "BodyTooLarge for oversized chunk",
@@ -1513,8 +1445,8 @@ mod tests {
 
     #[test]
     fn newline_less_status_line_rejected() -> TestResult {
-        let resp = vec![b'A'; 16 * 1024];
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        let resp = vec![b'A'; OVERLONG_LINE];
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         check_true(
             matches!(r, Err(HttpError::Io(_))),
             "Io error for newline-less status line",
@@ -1524,8 +1456,8 @@ mod tests {
     #[test]
     fn newline_less_header_stream_rejected() -> TestResult {
         let mut resp = b"HTTP/1.1 200 OK\r\n".to_vec();
-        resp.extend(vec![b'H'; 16 * 1024]);
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        resp.extend(vec![b'H'; OVERLONG_LINE]);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         check_true(
             matches!(r, Err(HttpError::Io(_))),
             "Io error for newline-less header",
@@ -1535,8 +1467,8 @@ mod tests {
     #[test]
     fn chunk_size_line_too_long_rejected() -> TestResult {
         let mut resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
-        resp.extend(vec![b'0'; 16 * 1024]);
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        resp.extend(vec![b'0'; OVERLONG_LINE]);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         check_true(
             matches!(r, Err(HttpError::Io(_))),
             "Io error for oversized chunk-size line",
@@ -1546,8 +1478,8 @@ mod tests {
     #[test]
     fn chunked_oversized_trailers_rejected() -> TestResult {
         let mut resp = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n".to_vec();
-        resp.extend(vec![b'T'; 16 * 1024]);
-        let r = HttpHelpers::read_response(&mut Cursor::new(resp), 1024_usize);
+        resp.extend(vec![b'T'; OVERLONG_LINE]);
+        let r = HttpHelpers::read_response(&mut Cursor::new(resp), RESPONSE_LIMIT);
         check_true(
             matches!(r, Err(HttpError::Io(_))),
             "Io error for oversized trailers",
@@ -1563,7 +1495,7 @@ mod tests {
             "127.1",
             "0177.0.0.1",
             "2130706433",
-            "0x7f000001",
+            HEX_LOOPBACK,
         ] {
             check_true(
                 !host_could_be_public(host),
@@ -1576,7 +1508,7 @@ mod tests {
 
     #[test]
     fn explicit_local_authority_keeps_platform_resolution() -> TestResult {
-        let addresses = resolve_addresses("localhost", 8318, Endpoint::Authority)?;
+        let addresses = resolve_addresses("localhost", AUTHORITY_PORT, Endpoint::Authority)?;
         check_true(!addresses.is_empty(), "localhost address")?;
         check_true(
             addresses.iter().all(|address| address.ip().is_loopback()),
@@ -1621,12 +1553,20 @@ mod tests {
 
     #[test]
     fn ipv6_policy_classifies_embedded_and_local_addresses() -> TestResult {
+        check_true(
+            is_public("2001:200::1".parse()?),
+            "outside IETF assignments",
+        )?;
         for text in [
             "::",
             "::1",
             "::ffff:127.0.0.1",
             "64:ff9b::10.0.0.1",
             "64:ff9b:1::1",
+            // Refuse the whole IETF assignments block, consistently with Core.
+            "2001::",
+            "2001:3::1",
+            "2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
             "2001:db8::1",
             "2002:0a00:0001::1",
             "fc00::1",

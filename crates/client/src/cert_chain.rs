@@ -661,7 +661,8 @@ mod tests {
         let report =
             walk_chain(&leaf, Some(issuer_dir.path()), false).map_err(|e| format!("walk: {e}"))?;
         check_true(report.reaches_self_signed_root, "reaches self-signed root")?;
-        check(&report.links.len(), &2_usize, "two links")?;
+        const LEAF_AND_ISSUER: usize = 2;
+        check(&report.links.len(), &LEAF_AND_ISSUER, "two links")?;
         // link 0: intermediate signed by the pool root.
         check_true(
             matches!(
@@ -723,7 +724,8 @@ mod tests {
         // its signature no longer verifies.
         let mut tampered = decode_cert_pem_or_der(ICAO_CSCA_PEM).ok_or("decode")?;
         let last = tampered.len().checked_sub(1).ok_or("empty der")?;
-        *tampered.get_mut(last).ok_or("index out of range")? ^= 0xFF;
+        let byte = tampered.get_mut(last).ok_or("index out of range")?;
+        *byte = !*byte;
         let dir = TempDir::new("chain-tampered")?;
         let leaf = dir.write("bad.der", &tampered)?;
         let report = walk_chain(&leaf, None, false).map_err(|e| format!("walk: {e}"))?;
@@ -752,8 +754,9 @@ mod tests {
 
     #[test]
     fn undecodable_leaf_is_a_decode_error() -> TestResult {
+        const MALFORMED_DER: &[u8] = b"\x30\x05not-a-cert";
         let dir = TempDir::new("chain-badleaf")?;
-        let leaf = dir.write("junk.bin", b"\x30\x05not-a-cert")?;
+        let leaf = dir.write("junk.bin", MALFORMED_DER)?;
         check_true(
             matches!(
                 walk_chain(&leaf, None, false),
@@ -826,25 +829,23 @@ mod tests {
         let report = CertChainReport {
             root_path: PathBuf::from("/leaf.der"),
             issuer_dir: Some(PathBuf::from("/issuers")),
-            links: vec![
-                link(0, LinkVerify::Ok),
-                link(
-                    1,
-                    LinkVerify::OkViaAia {
-                        url: uri("http://ca.example/i.crt")?,
-                    },
-                ),
-                link(2, LinkVerify::Failed("bad sig".to_owned())),
-                link(
-                    3,
-                    LinkVerify::AiaFetchFailed {
-                        url: uri("http://ca.example/x.crt")?,
-                        detail: "404".to_owned(),
-                    },
-                ),
-                link(4, LinkVerify::IssuerMissing),
-                link(5, LinkVerify::SelfSignedRoot),
-            ],
+            links: [
+                LinkVerify::Ok,
+                LinkVerify::OkViaAia {
+                    url: uri("http://ca.example/i.crt")?,
+                },
+                LinkVerify::Failed("bad sig".to_owned()),
+                LinkVerify::AiaFetchFailed {
+                    url: uri("http://ca.example/x.crt")?,
+                    detail: "404".to_owned(),
+                },
+                LinkVerify::IssuerMissing,
+                LinkVerify::SelfSignedRoot,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(depth, verify)| link(depth, verify))
+            .collect(),
             reaches_self_signed_root: true,
         };
         let s = report.to_string();

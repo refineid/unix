@@ -136,6 +136,9 @@ pub struct ManagedCard {
     pub activation_context: Option<ActivationCardContext>,
 }
 
+/// One activation state each for authentication and signing.
+const ACTIVATION_PIN_COUNT: usize = 2;
+
 /// Minimum character length for a trailing identity token (FINEID SATU/PEUIN
 /// or Estonian personal code) stripped from a certificate common name.
 const MIN_IDENTIFIER_LEN: usize = 6;
@@ -261,7 +264,7 @@ impl ManagedCard {
     /// (and cards without a decided activation scheme) never await factory
     /// activation.
     #[must_use]
-    pub fn pin_activation(&self) -> [PinActivation; 2] {
+    pub fn pin_activation(&self) -> [PinActivation; ACTIVATION_PIN_COUNT] {
         if self.report.pin_reference_scheme == PinReferenceScheme::Estonian {
             return [PinActivation::Activated, PinActivation::Activated];
         }

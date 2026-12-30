@@ -13,6 +13,7 @@
 use alloc::fmt;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 use crate::text::decode_cert_pem_or_der;
 use refineid_cms::identity::CommonName;
 use refineid_cms::oid::Oid;
@@ -79,7 +80,7 @@ pub struct CertShowReport {
 /// Wire form the cert file was in before decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceForm {
-    /// Raw ASN.1 DER bytes -- first byte is `0x30` (SEQUENCE).
+    /// Raw ASN.1 DER bytes -- first byte is the SEQUENCE tag.
     Der,
     /// Base64-armoured PEM with `-----BEGIN CERTIFICATE-----`
     /// header per RFC 7468.
@@ -127,15 +128,16 @@ pub(crate) fn show_cert(path: &Path) -> Result<CertShowReport, CertShowError> {
         path: path.to_path_buf(),
         source,
     })?;
-    let source_form = if bytes.first() == Some(&0x30) {
-        SourceForm::Der
-    } else {
-        SourceForm::Pem
-    };
-    let der = decode_cert_pem_or_der(&bytes).ok_or_else(|| CertShowError::Decode {
+    use refineid_doc_sign::text::UnvalidatedCertificate;
+    let input = UnvalidatedCertificate::decode(&bytes).ok_or_else(|| CertShowError::Decode {
         path: path.to_path_buf(),
-        detail: "not PEM (-----BEGIN CERTIFICATE-----) or DER (SEQUENCE 0x30)".to_owned(),
+        detail: "not PEM (-----BEGIN CERTIFICATE-----) or DER (SEQUENCE)".to_owned(),
     })?;
+    let source_form = match input {
+        UnvalidatedCertificate::Der(_) => SourceForm::Der,
+        UnvalidatedCertificate::Pem(_) => SourceForm::Pem,
+    };
+    let der = input.into_bytes();
     let cert_owned = OwnedCert::from_der(&der).map_err(|e: X509Error| CertShowError::Decode {
         path: path.to_path_buf(),
         detail: format!("parse: {e}"),
@@ -314,7 +316,7 @@ mod tests {
         let path = dir.write("csca.pem", ICAO_CSCA_PEM)?;
         let report = show_cert(&path).map_err(|e| format!("show_cert: {e}"))?;
 
-        // PEM is sniffed from the first byte (not 0x30 SEQUENCE).
+        // PEM is sniffed from the first byte (no DER SEQUENCE tag).
         check_true(report.source_form == SourceForm::Pem, "source form PEM")?;
         check_true(
             report.subject_cn.as_deref() == Some("United Nations CSCA"),
@@ -354,7 +356,7 @@ mod tests {
         let path = dir.write("root.der", DVV_ROOT_RSA_DER)?;
         let report = show_cert(&path).map_err(|e| format!("show_cert: {e}"))?;
 
-        // First byte 0x30 -> DER.
+        // Initial SEQUENCE tag -> DER.
         check_true(report.source_form == SourceForm::Der, "source form DER")?;
         check_true(report.public_key_summary.contains("RSA"), "RSA key")?;
         check_true(report.public_key_summary.contains("4096"), "4096-bit")?;
@@ -392,10 +394,11 @@ mod tests {
 
     #[test]
     fn garbage_bytes_are_a_decode_error() -> TestResult {
+        const MALFORMED_DER: &[u8] = b"\x30\x01\x02\x03not a cert";
         let dir = TempDir::new("cert-show-garbage")?;
-        // Leading 0x30 makes the sniffer call it DER, but it isn't
+        // A leading SEQUENCE tag makes the sniffer call it DER, but it isn't
         // a valid certificate -> Decode, not Read.
-        let path = dir.write("junk.der", b"\x30\x01\x02\x03not a cert")?;
+        let path = dir.write("junk.der", MALFORMED_DER)?;
         check_true(
             matches!(show_cert(&path), Err(CertShowError::Decode { .. })),
             "Decode error",

@@ -60,6 +60,13 @@ use std::sync::OnceLock;
 // Identifier newtypes with compile-time validation
 // ===========================================================
 
+/// RFC 8259 section 7, short escapes for JSON control characters.
+const BACKSPACE: char = '\u{0008}';
+const FORM_FEED: char = '\u{000c}';
+
+/// Maximum byte width accepted by the structured event name grammar.
+const MAX_NAME_BYTES: usize = 64;
+
 /// Event-name newtype. Carries a `&'static str` that has been
 /// validated at compile time to satisfy the project's event-name
 /// format rules.
@@ -177,7 +184,7 @@ const fn validate_event_name(name: &'static str) -> &'static str {
     let bytes = name.as_bytes();
     assert!(!bytes.is_empty(), "EventName must not be empty");
     assert!(
-        bytes.len() <= 64,
+        bytes.len() <= MAX_NAME_BYTES,
         "EventName must be at most 64 bytes (journald field-name limit; strict-RFC-5424 syslog sinks truncate at 32 bytes)"
     );
     let first = bytes[0];
@@ -228,7 +235,10 @@ const fn validate_event_name(name: &'static str) -> &'static str {
 const fn validate_field_name(name: &'static str) -> &'static str {
     let bytes = name.as_bytes();
     assert!(!bytes.is_empty(), "FieldName must not be empty");
-    assert!(bytes.len() <= 64, "FieldName must be at most 64 bytes");
+    assert!(
+        bytes.len() <= MAX_NAME_BYTES,
+        "FieldName must be at most 64 bytes"
+    );
     let first = bytes[0];
     assert!(
         first >= b'a' && first <= b'z',
@@ -263,39 +273,40 @@ const fn validate_field_name(name: &'static str) -> &'static str {
 /// Per-level definitions and frequency expectations live in
 /// `Documentation/architecture/observability.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub enum Severity {
     /// Trust assumptions of the deployment are violated. Audit
     /// chain tamper detected.
     /// Never in normal operation.
-    Emerg,
+    Emerg = 0,
     /// Active intervention required. Cryptographic primitive
     /// returned a result violating its specification, or credential
     /// zeroization failed. Never in normal operation.
-    Alert,
+    Alert = 1,
     /// Component failure -- the tool cannot do its job. PC/SC
     /// subsystem unavailable, audit-chain writer cannot persist.
     /// Rare.
-    Crit,
+    Crit = 2,
     /// Operation failed in a way the caller will see as failure.
     /// Already propagates as `Result::Err`; the event records
     /// the failure for forensics. 0-1 per failed invocation.
-    Err,
+    Err = 3,
     /// Operation succeeded but is suspect, or was rejected for a
     /// recoverable reason. Cert chain validated via fallback
     /// root, PIN verified on last attempt. 0-3 per typical
     /// invocation.
-    Warning,
+    Warning = 4,
     /// Normal but security-relevant. Session lifecycle, trust
     /// transitions, PIN changes, signing acts. The tier SOC
     /// dashboards want by default. 2-10 per typical invocation.
-    Notice,
+    Notice = 5,
     /// Routine flow. PACE step transitions, APDU framing
     /// decisions, cert reads. 10-100 per typical invocation.
-    Info,
+    Info = 6,
     /// Diagnostic detail. State machine transitions, hex dumps.
     /// Off by default at every sink; compile out from release
     /// when expensive.
-    Debug,
+    Debug = 7,
 }
 
 impl Severity {
@@ -303,16 +314,7 @@ impl Severity {
     /// number = higher severity.
     #[must_use]
     pub const fn priority(self) -> u8 {
-        match self {
-            Self::Emerg => 0,
-            Self::Alert => 1,
-            Self::Crit => 2,
-            Self::Err => 3,
-            Self::Warning => 4,
-            Self::Notice => 5,
-            Self::Info => 6,
-            Self::Debug => 7,
-        }
+        self as u8
     }
 
     /// Return the canonical lowercase string form (`"emerg"`,
@@ -653,7 +655,7 @@ impl Json {
     /// Write `s` to `out` with JSON string-content escaping per
     /// RFC 8259 §7. Handles the seven required escapes (`"`, `\`,
     /// `\n`, `\r`, `\t`, `\b`, `\f`), `\u00XX` for other control
-    /// characters under 0x20, and UTF-8 pass-through for
+    /// characters below ASCII space, and UTF-8 pass-through for
     /// everything else. Multi-byte UTF-8 is written verbatim
     /// (RFC 8259 §8.1 allows non-ASCII Unicode in JSON strings).
     pub(crate) fn write_escaped(out: &mut Vec<u8>, s: &str) {
@@ -671,8 +673,8 @@ impl Json {
             '\n' => out.extend_from_slice(b"\\n"),
             '\r' => out.extend_from_slice(b"\\r"),
             '\t' => out.extend_from_slice(b"\\t"),
-            '\u{0008}' => out.extend_from_slice(b"\\b"),
-            '\u{000C}' => out.extend_from_slice(b"\\f"),
+            BACKSPACE => out.extend_from_slice(b"\\b"),
+            FORM_FEED => out.extend_from_slice(b"\\f"),
             // C0 control chars are everything below ASCII space.
             ctrl if u32::from(ctrl) < u32::from(b' ') => {
                 // Other C0 control chars: \u00XX form. Width-4 lowercase
@@ -686,7 +688,7 @@ impl Json {
             other => {
                 // UTF-8 pass-through. encode_utf8 writes 1..=4 bytes
                 // into a stack buffer; we copy to out.
-                let mut tmp = [0_u8; 4];
+                let mut tmp = [0_u8; char::MAX.len_utf8()];
                 let encoded = other.encode_utf8(&mut tmp);
                 out.extend_from_slice(encoded.as_bytes());
             }
@@ -849,12 +851,18 @@ mod tests {
     fn severity_priority_matches_rfc_5424() {
         assert_eq!(Severity::Emerg.priority(), 0);
         assert_eq!(Severity::Alert.priority(), 1);
-        assert_eq!(Severity::Crit.priority(), 2);
-        assert_eq!(Severity::Err.priority(), 3);
-        assert_eq!(Severity::Warning.priority(), 4);
-        assert_eq!(Severity::Notice.priority(), 5);
-        assert_eq!(Severity::Info.priority(), 6);
-        assert_eq!(Severity::Debug.priority(), 7);
+        const SYSLOG_CRIT: u8 = 2;
+        assert_eq!(Severity::Crit.priority(), SYSLOG_CRIT);
+        const SYSLOG_ERR: u8 = 3;
+        assert_eq!(Severity::Err.priority(), SYSLOG_ERR);
+        const SYSLOG_WARNING: u8 = 4;
+        assert_eq!(Severity::Warning.priority(), SYSLOG_WARNING);
+        const SYSLOG_NOTICE: u8 = 5;
+        assert_eq!(Severity::Notice.priority(), SYSLOG_NOTICE);
+        const SYSLOG_INFO: u8 = 6;
+        assert_eq!(Severity::Info.priority(), SYSLOG_INFO);
+        const SYSLOG_DEBUG: u8 = 7;
+        assert_eq!(Severity::Debug.priority(), SYSLOG_DEBUG);
     }
 
     #[test]
@@ -898,17 +906,19 @@ mod tests {
 
     #[test]
     fn json_escape_other_control_uses_u_hex() {
+        const C0_INPUT: &str = "\u{0001}\u{001F}";
+        const ESCAPED_C0: &[u8] = b"\\u0001\\u001f";
         let mut out = Vec::new();
-        Json::write_escaped(&mut out, "\u{0001}\u{001F}");
-        assert_eq!(out, b"\\u0001\\u001f");
+        Json::write_escaped(&mut out, C0_INPUT);
+        assert_eq!(out, ESCAPED_C0);
     }
 
     #[test]
     fn json_escape_utf8_pass_through() {
         let mut out = Vec::new();
-        Json::write_escaped(&mut out, "K\u{00f6}istinen");
-        // UTF-8: ö is 0xc3 0xb6
-        assert_eq!(out, "K\u{00f6}istinen".as_bytes());
+        Json::write_escaped(&mut out, "Köistinen");
+        // The accented letter must pass through as UTF-8.
+        assert_eq!(out, "Köistinen".as_bytes());
     }
 
     // -- Trait object safety + StderrSink emission --

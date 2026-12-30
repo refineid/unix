@@ -1041,10 +1041,13 @@ mod tests {
 
     #[test]
     fn pin_rejected_display_renders_slot_and_outcome() -> TestResult {
+        const REMAINING_ATTEMPTS: u8 = 2;
+        // ISO/IEC 7816-4, status bytes SW1-SW2.
+        const REFERENCE_DATA_NOT_FOUND: &str = "0x6A88";
         let wrong = SignErrorKind::PinRejected {
             slot: SignSlot::Auth,
             outcome: VerifyOutcome::WrongPin {
-                retries_left: pin_retries(2)?,
+                retries_left: pin_retries(REMAINING_ATTEMPTS)?,
             },
         }
         .to_string();
@@ -1065,7 +1068,10 @@ mod tests {
             outcome: VerifyOutcome::Other(StatusWord::ReferenceDataNotFound),
         }
         .to_string();
-        check_true(other.contains("0x6A88"), "other sw rendered")?;
+        check_true(
+            other.contains(REFERENCE_DATA_NOT_FOUND),
+            "other sw rendered",
+        )?;
 
         let internal = SignErrorKind::PinRejected {
             slot: SignSlot::Auth,
@@ -1077,6 +1083,10 @@ mod tests {
 
     #[test]
     fn sign_chain_and_crypto_error_display() -> TestResult {
+        // ISO/IEC 7816-4, status bytes SW1-SW2.
+        const INCORRECT_DATA: u16 = 0x6A80;
+        const EXPECTED_HASH_STATUS: &str = "PSO:HASH: SW=0x6A80";
+        const RSA_2048_SIGNATURE_BYTES: usize = 256;
         check_true(
             SignErrorKind::PinPolicy {
                 slot: SignSlot::Auth,
@@ -1091,14 +1101,14 @@ mod tests {
         check_true(
             SignErrorKind::SignSw {
                 stage: "PSO:HASH",
-                sw: 0x6A80,
+                sw: INCORRECT_DATA,
             }
             .to_string()
-            .contains("PSO:HASH: SW=0x6A80"),
+            .contains(EXPECTED_HASH_STATUS),
             "sign sw stage + sw",
         )?;
         check_true(
-            SignErrorKind::UnexpectedSignatureLength(256)
+            SignErrorKind::UnexpectedSignatureLength(RSA_2048_SIGNATURE_BYTES)
                 .to_string()
                 .contains("256-byte signature; expected 384"),
             "bad sig length",
@@ -1160,6 +1170,10 @@ mod tests {
 
     #[test]
     fn sign_err_to_kind_maps_each_variant() -> TestResult {
+        // ISO/IEC 7816-4, status bytes SW1-SW2.
+        const SECURITY_STATUS_NOT_SATISFIED: u16 = 0x6982;
+        const TRUNCATED_SIGNATURE_BYTES: usize = 48;
+        const RSA_3072_SIGNATURE_BYTES: usize = 384;
         check_true(
             matches!(
                 sign_err_to_kind(SignError::<&str>::Transport("boom")),
@@ -1175,7 +1189,7 @@ mod tests {
                 )),
                 SignErrorKind::SignSw {
                     stage: "PSO:CDS",
-                    sw: 0x6982
+                    sw: SECURITY_STATUS_NOT_SATISFIED
                 }
             ),
             "sw",
@@ -1183,25 +1197,27 @@ mod tests {
         check_true(
             matches!(
                 sign_err_to_kind(SignError::<&str>::UnexpectedSignatureLength {
-                    got: 48,
-                    expected: 384,
+                    got: TRUNCATED_SIGNATURE_BYTES,
+                    expected: RSA_3072_SIGNATURE_BYTES,
                 }),
-                SignErrorKind::UnexpectedSignatureLength(48)
+                SignErrorKind::UnexpectedSignatureLength(TRUNCATED_SIGNATURE_BYTES)
             ),
             "unexpected length",
         )
     }
 
     fn sample_report(cn: Option<CommonName>) -> SignReport {
+        const MESSAGE_BYTES: u64 = 11;
+        const RSA_3072_SIGNATURE_BYTES: usize = 384;
         SignReport {
             reader: "OMNIKEY 5422".to_owned(),
             slot: SignSlot::Auth,
             key_ref_byte: KEY_REF_AUTH,
-            input_len: 11,
+            input_len: MESSAGE_BYTES,
             input_sha256: Sha256::of(b"hello world"),
             signature_path: PathBuf::from("/tmp/out.sig"),
             cert_path: Some(PathBuf::from("/tmp/out.crt")),
-            signature_len: 384,
+            signature_len: RSA_3072_SIGNATURE_BYTES,
             cert_subject_cn: cn,
             pin_retries_after: None,
             local_verify: LocalVerifyOutcome::Ok,
@@ -1210,6 +1226,7 @@ mod tests {
 
     #[test]
     fn sign_report_display_renders_all_present_fields() -> TestResult {
+        const EXPECTED_AUTH_SLOT: &str = "slot: auth (key ref 0x01)";
         let cert = OwnedCert::from_der(
             include_bytes!("../test-vectors/dvv-gov-root-ca-g3-rsa.der").as_slice(),
         )
@@ -1219,10 +1236,7 @@ mod tests {
 
         let s = sample_report(cn).to_string();
         check_true(s.contains("reader: OMNIKEY 5422"), "reader line")?;
-        check_true(
-            s.contains("slot: auth (key ref 0x01)"),
-            "slot line with key ref",
-        )?;
+        check_true(s.contains(EXPECTED_AUTH_SLOT), "slot line with key ref")?;
         check_true(s.contains("cert subject CN: DVV"), "subject cn line")?;
         check_true(s.contains("input length: 11 bytes"), "input length")?;
         check_true(s.contains("input sha256: "), "input sha256")?;

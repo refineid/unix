@@ -68,12 +68,7 @@ impl SessionLock {
 /// `directory`.
 #[must_use]
 pub fn session_lock_path(directory: &Path, pair_id: PairId) -> PathBuf {
-    let mut name = String::with_capacity(pair_id.as_bytes().len() * 2);
-    for byte in pair_id.as_bytes() {
-        use core::fmt::Write as _;
-        let _ = write!(name, "{byte:02x}");
-    }
-    directory.join(name).with_extension(LOCK_EXTENSION)
+    crate::file_store::path_for(directory, pair_id).with_extension(LOCK_EXTENSION)
 }
 
 /// The lock file of a pairing ceremony in `directory`.
@@ -103,7 +98,7 @@ mod tests {
     const RELEASE_LOOKS: usize = 50;
 
     fn scratch() -> std::path::PathBuf {
-        let mut name = [0u8; 8];
+        let mut name = [0u8; size_of::<u64>()];
         getrandom::fill(&mut name).unwrap();
         let suffix: String = name.iter().map(|b| format!("{b:02x}")).collect();
         let directory = std::env::temp_dir().join(format!("refineid-rapp-lock-{suffix}"));
@@ -129,7 +124,7 @@ mod tests {
     #[test]
     fn a_held_lock_refuses_a_second_holder_until_it_is_dropped() {
         let directory = scratch();
-        let path = session_lock_path(&directory, PairId::from_array([0x5A; 16]));
+        let path = session_lock_path(&directory, PairId::from_array(*b"synthetic-pair-1"));
         let first = SessionLock::acquire(&path).unwrap();
         assert_eq!(SessionLock::acquire(&path).err(), Some(LockError::Held));
         drop(first);
@@ -140,14 +135,16 @@ mod tests {
     #[test]
     fn the_lock_file_is_owner_only_and_named_after_the_pairing() {
         let directory = scratch();
-        let path = session_lock_path(&directory, PairId::from_array([0xAB; 16]));
+        let path = session_lock_path(&directory, PairId::from_array(*b"synthetic-pair-2"));
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
-            Some("abababababababababababababababab.lock")
+            Some("73796e7468657469632d706169722d32.lock")
         );
         let _held = SessionLock::acquire(&path).unwrap();
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
+        const PERMISSION_BITS: u32 = 0o777;
+        const OWNER_READ_WRITE: u32 = 0o600;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & PERMISSION_BITS;
+        assert_eq!(mode, OWNER_READ_WRITE);
         assert_eq!(
             ceremony_lock_path(&directory)
                 .file_name()

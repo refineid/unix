@@ -17,7 +17,7 @@ cd "$root"
 
 if [ "$meta_only" -eq 0 ]; then
     cargo fmt --check
-    cargo run -q -p xtask -- check-magic-numbers
+    cargo run -q -p xtask -- check-magic-numbers "$@"
 fi
 
 "$root/tools/verify-hygiene.sh"

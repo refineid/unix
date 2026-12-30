@@ -356,10 +356,11 @@ mod tests {
 
     #[test]
     fn remaining_argv_from_slice_round_trips() {
-        let r = RemainingArgv::from_slice(&["--reader".to_owned(), "OMNIKEY".to_owned()]);
-        assert_eq!(r.len(), 2_usize);
+        let args = ["--reader".to_owned(), "Synthetic Card Reader".to_owned()];
+        let r = RemainingArgv::from_slice(&args);
+        assert_eq!(r.len(), args.len());
         assert!(!r.is_empty());
-        assert_eq!(r.as_slice().first().map(String::as_str), Some("--reader"));
+        assert_eq!(r.as_slice(), args.as_slice());
     }
 
     #[test]

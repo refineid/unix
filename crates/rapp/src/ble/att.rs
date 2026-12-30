@@ -69,7 +69,7 @@ pub const OPCODE_COMMAND_FLAG: u8 = 0x40;
 /// Every response opcode, and the confirmation that answers indications
 /// the requester never sends: only the requester's own transaction may
 /// receive one (section 3.3.2).
-const RESPONSE_OPCODES: [u8; 14] = [
+const RESPONSE_OPCODES: &[u8] = &[
     OP_ERROR_RSP,
     OP_EXCHANGE_MTU_RSP,
     OP_FIND_INFORMATION_RSP,
@@ -88,7 +88,7 @@ const RESPONSE_OPCODES: [u8; 14] = [
 
 /// The discovery requests, whose first parameter is the starting handle
 /// (sections 3.4.3.1, 3.4.3.3, 3.4.4.1, 3.4.4.9).
-const DISCOVERY_REQUEST_OPCODES: [u8; 4] = [
+const DISCOVERY_REQUEST_OPCODES: &[u8] = &[
     OP_FIND_INFORMATION_REQ,
     OP_FIND_BY_TYPE_VALUE_REQ,
     OP_READ_BY_TYPE_REQ,
@@ -107,7 +107,7 @@ pub const ERROR_ATTRIBUTE_NOT_FOUND: u8 = 0x0A;
 /// The handle an error names when the request named none (section
 /// 3.4.1.1).
 pub const NO_HANDLE: u16 = 0x0000;
-/// The lowest attribute handle; 0x0000 is reserved (section 3.2.2).
+/// The lowest attribute handle; zero is reserved (section 3.2.2).
 pub const FIRST_HANDLE: u16 = 0x0001;
 /// The highest attribute handle (section 3.2.2).
 pub const LAST_HANDLE: u16 = 0xFFFF;
@@ -282,12 +282,12 @@ impl AttributeType {
     }
 }
 
-/// An attribute handle: never the reserved 0x0000 (section 3.2.2).
+/// An attribute handle: never the reserved zero (section 3.2.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttHandle(NonZeroU16);
 
 impl AttHandle {
-    /// The handle `value`, refused when it is the reserved 0x0000.
+    /// The handle `value`, refused when it is the reserved zero.
     #[must_use]
     pub const fn new(value: u16) -> Option<Self> {
         match NonZeroU16::new(value) {
@@ -480,7 +480,7 @@ pub enum Refusal {
         /// The request's starting handle.
         start: u16,
     },
-    /// A discovery request whose starting handle is 0x0000 or above its
+    /// A discovery request whose starting handle is zero or above its
     /// ending handle: `Invalid Handle` at the starting handle (sections
     /// 3.4.3.1, 3.4.3.3, 3.4.4.1, 3.4.4.9).
     InvalidHandle {
@@ -574,7 +574,7 @@ pub enum AttDecodeError {
     Oversized,
     /// The fields do not fit the length.
     Malformed,
-    /// A handle field holds the reserved 0x0000.
+    /// A handle field holds the reserved zero.
     ReservedHandle,
     /// A range whose end lies before its start.
     InvertedRange,

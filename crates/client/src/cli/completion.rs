@@ -558,27 +558,27 @@ fn group_function(out: &mut String, group: &str) {
 pub fn zsh() -> String {
     let groups: Vec<&str> = VerbTag::groups().collect();
     let mut out = String::from(
-        "#compdef refineid\n\
-         # zsh completion for refineid(1), generated from the command table by\n\
-         # crates/refineid-client/src/cli/completion.rs. Do not edit; run\n\
-         #   cargo test -p refineid-client regenerate_zsh_completion -- --ignored\n\
-         # after a command or option changes. A test fails while this file is\n\
-         # stale.\n\
-         \n\
-         _refineid() {\n\
-         \x20 local curcontext=\"$curcontext\" state line ret=1\n\
-         \x20 typeset -A opt_args\n\
-         \n\
-         \x20 _arguments -C \\\n\
-         \x20   '(-v --verbose)'{-v,--verbose}'[show each step]' \\\n\
-         \x20   '(-V --version)'{-V,--version}'[print the version]' \\\n\
-         \x20   '1:command:->command' \\\n\
-         \x20   '*::arguments:->arguments' && ret=0\n\
-         \n\
-         \x20 case $state in\n\
-         \x20   command)\n\
-         \x20     local -a commands\n\
-         \x20     commands=(\n",
+        "#compdef refineid
+# zsh completion for refineid(1), generated from the command table by
+# crates/refineid-client/src/cli/completion.rs. Do not edit; run
+#   cargo test -p refineid-client regenerate_zsh_completion -- --ignored
+# after a command or option changes. A test fails while this file is
+# stale.
+
+_refineid() {
+  local curcontext=\"$curcontext\" state line ret=1
+  typeset -A opt_args
+
+  _arguments -C \\
+    '(-v --verbose)'{-v,--verbose}'[show each step]' \\
+    '(-V --version)'{-V,--version}'[print the version]' \\
+    '1:command:->command' \\
+    '*::arguments:->arguments' && ret=0
+
+  case $state in
+    command)
+      local -a commands
+      commands=(\n",
     );
     for group in &groups {
         let summary = group_summary(group).unwrap_or_default();
@@ -588,15 +588,15 @@ pub fn zsh() -> String {
     let _ = writeln!(out, "        {}", entry(HELP.0, HELP.1));
     let _ = write!(
         out,
-        "      )\n\
-         \x20     _describe -t commands 'command' commands && ret=0\n\
-         \x20     ;;\n\
-         \x20   arguments)\n\
-         \x20     # words[1] is the command word, possibly shortened.\n\
-         \x20     local group\n\
-         \x20     group=$(_refineid_expand \"$words[1]\" {} {} {})\n\
-         \x20     curcontext=\"${{curcontext%:*:*}}:refineid-$group:\"\n\
-         \x20     case $group in\n",
+        "      )
+      _describe -t commands 'command' commands && ret=0
+      ;;
+    arguments)
+      # words[1] is the command word, possibly shortened.
+      local group
+      group=$(_refineid_expand \"$words[1]\" {} {} {})
+      curcontext=\"${{curcontext%:*:*}}:refineid-$group:\"
+      case $group in\n",
         groups.join(" "),
         EXPERT.0,
         HELP.0
@@ -610,50 +610,50 @@ pub fn zsh() -> String {
         EXPERT.0, EXPERT.0
     );
     out.push_str(
-        "      esac\n\
-         \x20     ;;\n\
-         \x20 esac\n\
-         \x20 return ret\n\
-         }\n\
-         \n\
-         # The whole word among the candidates that a possibly shortened word\n\
-         # names: the word itself when it is one, else the only candidate it\n\
-         # starts. Prints the word unchanged when it names nothing or several.\n\
-         _refineid_expand() {\n\
-         \x20 local word=$1; shift\n\
-         \x20 local -a candidates=(\"$@\")\n\
-         \x20 if (( ${candidates[(Ie)$word]} )); then\n\
-         \x20   print -r -- \"$word\"\n\
-         \x20   return\n\
-         \x20 fi\n\
-         \x20 local -a hits=(${(M)candidates:#\"$word\"*})\n\
-         \x20 if (( $#hits == 1 )); then\n\
-         \x20   print -r -- \"$hits[1]\"\n\
-         \x20 else\n\
-         \x20   print -r -- \"$word\"\n\
-         \x20 fi\n\
-         }\n\
-         \n\
-         # True while the second word of a group is being typed and is not an\n\
-         # option: the verbs are offered then.\n\
-         _refineid_verbs() {\n\
-         \x20 (( CURRENT == 2 )) && [[ $words[2] != -* ]]\n\
-         }\n",
+        "      esac
+      ;;
+  esac
+  return ret
+}
+
+# The whole word among the candidates that a possibly shortened word
+# names: the word itself when it is one, else the only candidate it
+# starts. Prints the word unchanged when it names nothing or several.
+_refineid_expand() {
+  local word=$1; shift
+  local -a candidates=(\"$@\")
+  if (( ${candidates[(Ie)$word]} )); then
+    print -r -- \"$word\"
+    return
+  fi
+  local -a hits=(${(M)candidates:#\"$word\"*})
+  if (( $#hits == 1 )); then
+    print -r -- \"$hits[1]\"
+  else
+    print -r -- \"$word\"
+  fi
+}
+
+# True while the second word of a group is being typed and is not an
+# option: the verbs are offered then.
+_refineid_verbs() {
+  (( CURRENT == 2 )) && [[ $words[2] != -* ]]
+}\n",
     );
     for group in &groups {
         group_function(&mut out, group);
     }
     let _ = write!(
         out,
-        "\n_refineid_{}() {{\n\
-         \x20 if (( CURRENT == 2 )); then\n\
-         \x20   local -a words_after\n\
-         \x20   words_after=({})\n\
-         \x20   _describe -t words 'word' words_after\n\
-         \x20 fi\n\
-         }}\n\
-         \n\
-         _refineid \"$@\"\n",
+        "\n_refineid_{}() {{
+  if (( CURRENT == 2 )); then
+    local -a words_after
+    words_after=({})
+    _describe -t words 'word' words_after
+  fi
+}}
+
+_refineid \"$@\"\n",
         EXPERT.0,
         entry(HELP.0, EXPERT.1)
     );

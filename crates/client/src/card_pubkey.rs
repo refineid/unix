@@ -51,7 +51,7 @@ pub struct SshComment(String);
 /// Reason an SSH comment string was rejected at construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SshCommentError {
-    /// Comment contains an embedded LF (0x0A) or CR (0x0D); would
+    /// Comment contains an embedded LF or CR; would
     /// break the one-line-per-key `authorized_keys` format
     /// (OpenSSH sshd(8)).
     EmbeddedNewline,
@@ -473,7 +473,7 @@ impl CardPubkeyHelpers {
         /// PEM body wraps every 64 characters per RFC 7468 §2
         /// "generators MAY wrap at a max of 64".
         const PEM_LINE_WIDTH: usize = 64;
-        let b64 = Self::base64_encode(&spki.to_der());
+        let b64 = refineid_doc_sign::base64::encode(&spki.to_der());
         // base64_encode emits one byte per char from a fixed ASCII
         // alphabet (RFC 4648 + '=' padding); every byte index is
         // a char boundary, so `&str`-slice operations are safe.
@@ -568,7 +568,7 @@ impl CardPubkeyHelpers {
         Self::ssh_write_string(&mut blob, b"ssh-rsa");
         Self::ssh_write_mpint(&mut blob, key.exponent.as_bytes());
         Self::ssh_write_mpint(&mut blob, key.modulus.as_bytes());
-        let b64 = Self::base64_encode(&blob);
+        let b64 = refineid_doc_sign::base64::encode(&blob);
         if comment.is_empty() {
             format!("ssh-rsa {b64}\n")
         } else {
@@ -614,7 +614,7 @@ impl CardPubkeyHelpers {
         Self::ssh_write_string(&mut blob, key_type.as_bytes());
         Self::ssh_write_string(&mut blob, curve_name.as_bytes());
         Self::ssh_write_string(&mut blob, point.as_bytes());
-        let b64 = Self::base64_encode(&blob);
+        let b64 = refineid_doc_sign::base64::encode(&blob);
         if comment.is_empty() {
             format!("{key_type} {b64}\n")
         } else {
@@ -653,28 +653,14 @@ impl CardPubkeyHelpers {
     /// Append an SSH wire-format `mpint` (RFC 4251 §5) to
     /// `out`.
     ///
-    /// `mpint` is a length-prefixed positive integer in
-    /// big-endian. Leading `0x00` bytes are stripped first
-    /// (defence-in-depth -- callers should already supply
-    /// magnitude bytes), then a single `0x00` is prepended
-    /// when the high bit would otherwise make the value
-    /// negative.
+    /// RFC 4251 section 5 uses the shortest signed big-endian
+    /// representation, with an empty body for zero.
     fn ssh_write_mpint(out: &mut Vec<u8>, value: &[u8]) {
-        // SSH mpint (RFC 4251 §5): the integer in minimal-length
-        // big-endian, with a single 0x00 re-added below if the MSB
-        // is set (to keep it non-negative). Stripping leading zero
-        // bytes to reach minimal form is part of the encoding --
-        // this encoder canonicalises whatever integer it is handed,
-        // it does not "re-check" a caller.
-        const LEADING_ZERO_BYTE: u8 = 0;
         let mut trimmed = value;
-        while let Some((&first, rest)) = trimmed.split_first()
-            && first == LEADING_ZERO_BYTE
-            && !rest.is_empty()
-        {
+        while let [0, rest @ ..] = trimmed {
             trimmed = rest;
         }
-        let needs_pad = trimmed.first().is_some_and(|&b| b & 0x80 != 0);
+        let needs_pad = trimmed.first().is_some_and(|byte| !byte.is_ascii());
         let len = if needs_pad {
             trimmed.len().saturating_add(1)
         } else {
@@ -689,86 +675,9 @@ impl CardPubkeyHelpers {
         let len_u32 = u32::try_from(len).expect("ssh mpint fits in u32 length");
         out.extend_from_slice(&len_u32.to_be_bytes());
         if needs_pad {
-            out.push(0x00);
+            out.push(0);
         }
         out.extend_from_slice(trimmed);
-    }
-}
-
-/// Minimal RFC 4648 base64 encoder. Inlined to keep
-/// `refineid-client` free of yet another external dep -- the
-/// alternative `base64` crate would be the only other consumer.
-impl CardPubkeyHelpers {
-    /// RFC 4648 §4 base64 encoder.
-    ///
-    /// Inlined to avoid pulling the `base64` crate just for
-    /// one pubkey-export path. Uses the standard `+/`
-    /// alphabet with `=` padding; not constant-time but the
-    /// input is public-key material so side-channels are
-    /// not in scope.
-    fn base64_encode(input: &[u8]) -> String {
-        const ALPHABET: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        /// 6-bit field mask applied to each base64 sextet.
-        const SEXTET_MASK: u32 = 0x3F;
-        /// Bit shifts for the four sextets that make up one
-        /// 24-bit input triple. Listed high-to-low so the output
-        /// order matches the input byte order (`b0 b1 b2`).
-        const SHIFT_HIGH: u32 = 18;
-        const SHIFT_HIGH_MID: u32 = 12;
-        const SHIFT_LOW_MID: u32 = 6;
-        const SHIFT_BYTE: u32 = 8;
-        const SHIFT_HIGH_BYTE: u32 = 16;
-        // Pick the base64 character for one sextet. The sextet
-        // is masked to 6 bits inside; the index is always in
-        // `0..64` and the alphabet lookup never falls back.
-        let sextet = |sextet_bits: u32| -> char {
-            // `sextet_bits & SEXTET_MASK` is in `0..64`, which is
-            // exactly `ALPHABET.len()` -- the alphabet lookup
-            // never falls back to the default.
-            #[expect(
-                clippy::as_conversions,
-                reason = "value masked to 6 bits; result is in 0..64 and always fits in usize"
-            )]
-            let idx = (sextet_bits & SEXTET_MASK) as usize;
-            let byte = ALPHABET.get(idx).copied().unwrap_or(b'A');
-            // Every alphabet byte is ASCII (< 0x80), so the
-            // conversion to char is lossless.
-            char::from(byte)
-        };
-        let mut out = String::with_capacity(input.len().div_ceil(3).saturating_mul(4));
-        let mut chunks = input.chunks_exact(3);
-        for chunk in chunks.by_ref() {
-            // `chunks_exact(3)` only yields full-length slices, so
-            // the `&[a, b, c]` pattern always matches; `else
-            // continue` is the typing-discipline-clean way to
-            // restate that invariant without `panic!` or `expect`.
-            let &[b0, b1, b2] = chunk else { continue };
-            let n =
-                (u32::from(b0) << SHIFT_HIGH_BYTE) | (u32::from(b1) << SHIFT_BYTE) | u32::from(b2);
-            out.push(sextet(n >> SHIFT_HIGH));
-            out.push(sextet(n >> SHIFT_HIGH_MID));
-            out.push(sextet(n >> SHIFT_LOW_MID));
-            out.push(sextet(n));
-        }
-        match *chunks.remainder() {
-            [b0] => {
-                let n = u32::from(b0) << SHIFT_HIGH_BYTE;
-                out.push(sextet(n >> SHIFT_HIGH));
-                out.push(sextet(n >> SHIFT_HIGH_MID));
-                out.push('=');
-                out.push('=');
-            }
-            [b0, b1] => {
-                let n = (u32::from(b0) << SHIFT_HIGH_BYTE) | (u32::from(b1) << SHIFT_BYTE);
-                out.push(sextet(n >> SHIFT_HIGH));
-                out.push(sextet(n >> SHIFT_HIGH_MID));
-                out.push(sextet(n >> SHIFT_LOW_MID));
-                out.push('=');
-            }
-            _ => {}
-        }
-        out
     }
 }
 
@@ -782,76 +691,60 @@ mod tests {
     fn base64_known_vectors() -> TestResult {
         // RFC 4648 §10 test vectors.
         check(
-            &CardPubkeyHelpers::base64_encode(b""),
+            &refineid_doc_sign::base64::encode(b""),
             &String::new(),
             "empty",
         )?;
         check(
-            &CardPubkeyHelpers::base64_encode(b"f"),
+            &refineid_doc_sign::base64::encode(b"f"),
             &"Zg==".to_owned(),
             "f",
         )?;
         check(
-            &CardPubkeyHelpers::base64_encode(b"fo"),
+            &refineid_doc_sign::base64::encode(b"fo"),
             &"Zm8=".to_owned(),
             "fo",
         )?;
         check(
-            &CardPubkeyHelpers::base64_encode(b"foo"),
+            &refineid_doc_sign::base64::encode(b"foo"),
             &"Zm9v".to_owned(),
             "foo",
         )?;
         check(
-            &CardPubkeyHelpers::base64_encode(b"foob"),
+            &refineid_doc_sign::base64::encode(b"foob"),
             &"Zm9vYg==".to_owned(),
             "foob",
         )?;
         check(
-            &CardPubkeyHelpers::base64_encode(b"fooba"),
+            &refineid_doc_sign::base64::encode(b"fooba"),
             &"Zm9vYmE=".to_owned(),
             "fooba",
         )?;
         check(
-            &CardPubkeyHelpers::base64_encode(b"foobar"),
+            &refineid_doc_sign::base64::encode(b"foobar"),
             &"Zm9vYmFy".to_owned(),
             "foobar",
         )
     }
 
     #[test]
-    fn ssh_mpint_zero_value() -> TestResult {
-        let mut buf = Vec::new();
-        CardPubkeyHelpers::ssh_write_mpint(&mut buf, &[0x00_u8]);
-        // Single 0x00 -- leading-zero strip leaves [0x00], MSB
-        // bit is clear, so no pad. Length = 1, value = 0x00.
-        check(
-            buf.as_slice(),
-            &[0x00_u8, 0x00_u8, 0x00_u8, 0x01_u8, 0x00_u8][..],
-            "mpint(0x00)",
-        )
-    }
-
-    #[test]
-    fn ssh_mpint_msb_set_gets_leading_zero() -> TestResult {
-        let mut buf = Vec::new();
-        // value = 0xFF -- MSB set; mpint prepends 0x00.
-        CardPubkeyHelpers::ssh_write_mpint(&mut buf, &[0xFF_u8]);
-        check(
-            buf.as_slice(),
-            &[0x00_u8, 0x00_u8, 0x00_u8, 0x02_u8, 0x00_u8, 0xFF_u8][..],
-            "mpint(0xFF)",
-        )
-    }
-
-    #[test]
-    fn ssh_mpint_msb_clear_no_pad() -> TestResult {
-        let mut buf = Vec::new();
-        CardPubkeyHelpers::ssh_write_mpint(&mut buf, &[0x7F_u8]);
-        check(
-            buf.as_slice(),
-            &[0x00_u8, 0x00_u8, 0x00_u8, 0x01_u8, 0x7F_u8][..],
-            "mpint(0x7F)",
-        )
+    fn ssh_mpint_uses_the_minimal_positive_encoding() -> TestResult {
+        // RFC 4251 section 5. Zero has an empty body. A high sign bit
+        // requires exactly one leading zero on a positive integer.
+        const EXAMPLES: &[(&[u8], &[u8])] = &[
+            (b"", b"\0\0\0\0"),
+            (b"\0", b"\0\0\0\0"),
+            (b"\0\0", b"\0\0\0\0"),
+            (b"\xff", b"\0\0\0\x02\0\xff"),
+            (b"\0\0\x80", b"\0\0\0\x02\0\x80"),
+            (b"\x7f", b"\0\0\0\x01\x7f"),
+        ];
+        for &(value, expected) in EXAMPLES {
+            let mut buf = Vec::new();
+            CardPubkeyHelpers::ssh_write_mpint(&mut buf, value);
+            check(buf.as_slice(), expected, "minimal SSH mpint")?;
+        }
+        Ok(())
     }
 
     // ssh_ecdsa_p384_line_shape retired: building a synthetic

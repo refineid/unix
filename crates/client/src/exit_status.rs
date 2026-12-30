@@ -78,13 +78,27 @@ mod tests {
 
     #[test]
     fn codes_match_documented_convention() {
-        assert_eq!(ExitStatus::Ok.code(), 0_u8);
-        assert_eq!(ExitStatus::VerifyFailed.code(), 1_u8);
-        assert_eq!(ExitStatus::VerifyIndeterminate.code(), 2_u8);
-        assert_eq!(ExitStatus::BadInvocation.code(), 64_u8);
-        assert_eq!(ExitStatus::NoReaders.code(), 65_u8);
-        assert_eq!(ExitStatus::NoCardPresent.code(), 66_u8);
-        assert_eq!(ExitStatus::RuntimeFailure.code(), 70_u8);
-        assert_eq!(ExitStatus::CardCredentialRejected.code(), 77_u8);
+        const EXPECTED_OK: u8 = 0;
+        assert_eq!(ExitStatus::Ok.code(), EXPECTED_OK);
+        const EXPECTED_VERIFY_FAILED: u8 = 1;
+        assert_eq!(ExitStatus::VerifyFailed.code(), EXPECTED_VERIFY_FAILED);
+        const EXPECTED_VERIFY_INDETERMINATE: u8 = 2;
+        assert_eq!(
+            ExitStatus::VerifyIndeterminate.code(),
+            EXPECTED_VERIFY_INDETERMINATE
+        );
+        const EXPECTED_BAD_INVOCATION: u8 = 64;
+        assert_eq!(ExitStatus::BadInvocation.code(), EXPECTED_BAD_INVOCATION);
+        const EXPECTED_NO_READERS: u8 = 65;
+        assert_eq!(ExitStatus::NoReaders.code(), EXPECTED_NO_READERS);
+        const EXPECTED_NO_CARD_PRESENT: u8 = 66;
+        assert_eq!(ExitStatus::NoCardPresent.code(), EXPECTED_NO_CARD_PRESENT);
+        const EXPECTED_RUNTIME_FAILURE: u8 = 70;
+        assert_eq!(ExitStatus::RuntimeFailure.code(), EXPECTED_RUNTIME_FAILURE);
+        const EXPECTED_CARD_CREDENTIAL_REJECTED: u8 = 77;
+        assert_eq!(
+            ExitStatus::CardCredentialRejected.code(),
+            EXPECTED_CARD_CREDENTIAL_REJECTED
+        );
     }
 }

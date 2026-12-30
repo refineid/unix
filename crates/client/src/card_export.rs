@@ -214,7 +214,7 @@ pub(crate) fn export_all_first(
     // Cert slots -- read_certificate handles its own SELECT chain
     // per slot (UnderPkcs15App / UnderEsignDirectory / UnderMf), so we
     // don't need to babysit DF state here.
-    const ALL_EXPORT_SLOTS: [CertSlot; 6] = [
+    const ALL_EXPORT_SLOTS: &[CertSlot] = &[
         CertSlot::Authentication,
         CertSlot::Signature,
         CertSlot::AuthenticationAlt,
@@ -222,7 +222,7 @@ pub(crate) fn export_all_first(
         CertSlot::SignatureAlt,
         CertSlot::IssuingCaEcc,
     ];
-    for slot in ALL_EXPORT_SLOTS {
+    for &slot in ALL_EXPORT_SLOTS {
         match transport.read_certificate(slot) {
             Ok(der) => {
                 let [fid_hi, fid_lo] = *slot.fid().as_bytes();
@@ -235,7 +235,7 @@ pub(crate) fn export_all_first(
                     &mut written,
                 )?;
             }
-            // Absent slot: SELECT returns FileNotFound (SW 0x6A82) ->
+            // Absent slot: SELECT returns FileNotFound ->
             // "not provisioned", recorded as skipped, not an error.
             Err(Pkcs15Error::Status(StatusWord::FileNotFound)) => {
                 let [fid_hi, fid_lo] = *slot.fid().as_bytes();
@@ -367,13 +367,14 @@ mod tests {
 
     #[test]
     fn write_file_writes_bytes_and_records_a_log_entry() -> TestResult {
+        const SYNTHETIC_CERT: &[u8] = b"synthetic certificate bytes";
         let dir = TempDir::new("export-ok")?;
         let mut log: Vec<WrittenFile> = Vec::new();
         write_file(
             dir.path(),
             "EF.4331.der",
             "auth cert",
-            b"\x30\x82\x01\x00",
+            SYNTHETIC_CERT,
             &mut log,
         )
         .map_err(|e| format!("write_file: {e}"))?;
@@ -381,16 +382,12 @@ mod tests {
         // The bytes hit disk verbatim...
         let on_disk =
             std::fs::read(dir.path().join("EF.4331.der")).map_err(|e| format!("read back: {e}"))?;
-        check(
-            &on_disk,
-            &b"\x30\x82\x01\x00".to_vec(),
-            "round-tripped bytes",
-        )?;
+        check(&on_disk, &SYNTHETIC_CERT.to_vec(), "round-tripped bytes")?;
 
         // ...and the log records the path, length, and kind label.
         check(&log.len(), &1_usize, "log length")?;
         let entry = log.first().ok_or("log entry")?;
-        check(&entry.bytes, &4_usize, "logged byte count")?;
+        check(&entry.bytes, &SYNTHETIC_CERT.len(), "logged byte count")?;
         check(&entry.kind, &"auth cert", "logged kind")?;
         check_true(entry.path.ends_with("EF.4331.der"), "logged path filename")
     }
@@ -458,18 +455,20 @@ mod tests {
 
     #[test]
     fn report_display_lists_written_and_skipped() -> TestResult {
+        const ATR_HEX_BYTES: usize = 40;
+        const AUTH_CERT_BYTES: usize = 1200;
         let report = ExportReport {
             reader: "OMNIKEY".to_owned(),
             directory: PathBuf::from("/dump"),
             written: vec![
                 WrittenFile {
                     path: PathBuf::from("/dump/atr.hex"),
-                    bytes: 40,
+                    bytes: ATR_HEX_BYTES,
                     kind: "ATR",
                 },
                 WrittenFile {
                     path: PathBuf::from("/dump/EF.4331.der"),
-                    bytes: 1200,
+                    bytes: AUTH_CERT_BYTES,
                     kind: "auth cert",
                 },
             ],

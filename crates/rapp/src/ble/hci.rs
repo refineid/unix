@@ -7,8 +7,8 @@
 //! Reports between them (section 7.7.65.2).
 //!
 //! Raw HCI frames carry the packet indicator first, as the UART transport
-//! does (Vol 4, Part A, section 2): a command is `[0x01][opcode][length]
-//! [parameters]` and an event `[0x04][code][length][parameters]`, with
+//! does (Vol 4, Part A, section 2). The command opcode or event code
+//! is followed by the parameter length and parameters, with
 //! multi-octet fields little-endian (Vol 4, Part E, section 5.4). Scanning
 //! is disabled when the scan ends, however it ends.
 
@@ -73,7 +73,7 @@ const SCAN_TIME_UNIT_MICROS: u128 = 625;
 /// all the time the bounded scan runs, moving to the next advertising
 /// channel each interval. 100 ms is `hccontrol le_scan`'s interval.
 const SCAN_INTERVAL: Duration = Duration::from_millis(100);
-/// [`SCAN_INTERVAL`] in units, within section 7.8.10's 0x0004 to 0x4000.
+/// [`SCAN_INTERVAL`] in units, within the range specified by section 7.8.10.
 #[allow(
     clippy::cast_possible_truncation,
     reason = "160 units fit a u16; the compile-time assertion below holds it"

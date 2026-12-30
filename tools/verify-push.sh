@@ -98,7 +98,12 @@ os.execvp(args[0], args)
 if [ "$RUN_RUST" = "0" ]; then
     run_lane "source checks (meta-only)" sh "$root/tools/run-source-checks.sh" --meta-only
 else
-    run_lane "source checks" sh "$root/tools/run-source-checks.sh"
+    if [ -n "$base_rev" ]; then
+        run_lane "source checks" sh "$root/tools/run-source-checks.sh" --diff-base "$base_rev" --diff-head "$head_rev"
+    else
+        # The pre-push hook checks out the exact pushed tree for full runs.
+        run_lane "source checks" sh "$root/tools/run-source-checks.sh" --diff-base HEAD --diff-head HEAD
+    fi
 
     # Keep RUSTFLAGS clean so Cargo reuses the warm dev/test cache; clippy -- -D warnings
     # enforces zero rustc + clippy warnings across all affected targets.

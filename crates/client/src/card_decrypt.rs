@@ -417,9 +417,10 @@ mod tests {
 
     #[test]
     fn pin_rejected_display_covers_each_outcome() -> TestResult {
+        const REMAINING_ATTEMPTS: u8 = 3;
         check_true(
             DecryptAuthError::PinRejected(VerifyOutcome::WrongPin {
-                retries_left: pin_retries(3)?,
+                retries_left: pin_retries(REMAINING_ATTEMPTS)?,
             })
             .to_string()
             .contains("Basic PIN 1 rejected (wrong PIN"),
@@ -451,7 +452,8 @@ mod tests {
 
     #[test]
     fn wrong_ciphertext_length_names_the_expected_size() -> TestResult {
-        let s = DecryptAuthError::WrongCiphertextLength(385).to_string();
+        const OVERSIZED_RSA_3072_BLOCK: usize = 385;
+        let s = DecryptAuthError::WrongCiphertextLength(OVERSIZED_RSA_3072_BLOCK).to_string();
         check_true(s.contains("385 bytes"), "actual length")?;
         check_true(
             s.contains(&RSA_3072_MODULUS_BYTES.to_string()),
@@ -461,6 +463,9 @@ mod tests {
 
     #[test]
     fn stage_and_transport_error_display() -> TestResult {
+        // ISO/IEC 7816-4, status bytes SW1-SW2.
+        const SECURITY_STATUS_NOT_SATISFIED: u16 = 0x6982;
+        const EXPECTED_DECIPHER_STATUS: &str = "decrypt failed at PSO:DECIPHER: SW=0x6982";
         check_true(
             DecryptAuthError::PinPolicy(CredentialInputError::NonDigit {
                 role: CredentialRole::Pin1,
@@ -478,10 +483,10 @@ mod tests {
         check_true(
             DecryptAuthError::DecryptSw {
                 stage: "PSO:DECIPHER",
-                sw: 0x6982,
+                sw: SECURITY_STATUS_NOT_SATISFIED,
             }
             .to_string()
-            .contains("decrypt failed at PSO:DECIPHER: SW=0x6982"),
+            .contains(EXPECTED_DECIPHER_STATUS),
             "decrypt sw",
         )?;
         check_true(
@@ -529,10 +534,12 @@ mod tests {
 
     #[test]
     fn report_display_lists_reader_and_lengths() -> TestResult {
+        const RSA_3072_CIPHERTEXT_BYTES: usize = 384;
+        const PLAINTEXT_BYTES: usize = 32;
         let report = DecryptReport {
             reader: "ACR39U".to_owned(),
-            ciphertext_len: 384,
-            plaintext_len: 32,
+            ciphertext_len: RSA_3072_CIPHERTEXT_BYTES,
+            plaintext_len: PLAINTEXT_BYTES,
             plaintext_path: PathBuf::from("/tmp/pt.bin"),
         };
         let s = report.to_string();
@@ -646,6 +653,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn plaintext_write_creates_file_with_0600_mode() -> TestResult {
+        const PERMISSION_BITS: u32 = 0o777;
+        const OWNER_READ_WRITE: u32 = 0o600;
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = TempDir::new("decrypt-mode")?;
@@ -653,8 +662,8 @@ mod tests {
         write_plaintext_secure(&out, b"top-secret-plaintext")?;
 
         let metadata = std::fs::metadata(&out)?;
-        let mode = metadata.permissions().mode() & 0o777;
-        check(&mode, &0o600, "file mode 0600")?;
+        let mode = metadata.permissions().mode() & PERMISSION_BITS;
+        check(&mode, &OWNER_READ_WRITE, "file mode 0600")?;
 
         let content = std::fs::read(&out)?;
         check_true(content == b"top-secret-plaintext", "file content matches")

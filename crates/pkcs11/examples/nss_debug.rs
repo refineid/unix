@@ -55,8 +55,7 @@ mod probe {
     use zeroize::Zeroizing;
 
     /// NSS's vendor-defined "builtin root list" object class:
-    /// `CKO_VENDOR_DEFINED (0x8000_0000) | NSSCK_VENDOR_NSS
-    /// (0x4E53_4350 = "NSCP") + 4`, from NSS `pkcs11n.h`. NSS
+    /// Defined as CKO_NSS_BUILTIN_ROOT_LIST in NSS pkcs11n.h. NSS
     /// probes every module for it during discovery.
     const CKO_NSS_BUILTIN_ROOT_LIST: CkUlong = 0xCE53_4354;
 
@@ -64,7 +63,7 @@ mod probe {
     /// `SEQUENCE { SEQUENCE { OID 2.16.840.1.101.3.4.2.1, NULL },
     /// OCTET STRING (32) }` minus the hash bytes. `CKM_RSA_PKCS`
     /// callers pass `DigestInfo || hash`.
-    const DIGEST_INFO_SHA256_PREFIX: [u8; 19] = [
+    const DIGEST_INFO_SHA256_PREFIX: &[u8] = &[
         0x30, 0x31, 0x30, 0x0D, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
         0x05, 0x00, 0x04, 0x20,
     ];
@@ -97,10 +96,24 @@ mod probe {
         })
     }
 
-    /// Hex truncated to 16 bytes with a length marker.
+    /// Display only the leading bytes of a public attribute.
+    const PREVIEW_BYTES: usize = 16;
+    /// C_FindObjects results per call.
+    const OBJECT_BATCH: usize = 8;
+    /// SHA-256 and SHA-384 output sizes, FIPS 180-4 section 6.
+    const SHA256_BYTES: u8 = 32;
+    const SHA384_BYTES: u8 = 48;
+    /// RSA-3072 verification expects one signature octet per modulus octet.
+    const RSA_3072_SIGNATURE_BYTES: usize = 384;
+    /// CKM_ECDSA at P-384 uses two fixed-width coordinates (PKCS#11 mechanisms).
+    const P384_COMPONENT_BYTES: usize = 48;
+    const P384_SIGNATURE_BYTES: usize = P384_COMPONENT_BYTES + P384_COMPONENT_BYTES;
+
     fn short_hex(bytes: &[u8]) -> String {
-        match bytes.get(..16) {
-            Some(head) if bytes.len() > 16 => format!("{}... ({}B)", hex(head), bytes.len()),
+        match bytes.get(..PREVIEW_BYTES) {
+            Some(head) if bytes.len() > PREVIEW_BYTES => {
+                format!("{}... ({}B)", hex(head), bytes.len())
+            }
             _ => hex(bytes),
         }
     }
@@ -264,9 +277,9 @@ mod probe {
         if rv != CKR_OK {
             return Err(format!("find {name}: C_FindObjectsInit rv={rv:#06x}"));
         }
-        let mut handles: [CkObjectHandle; 8] = [0; 8];
+        let mut handles: [CkObjectHandle; OBJECT_BATCH] = [0; OBJECT_BATCH];
         let mut count: CkUlong = 0;
-        // SAFETY: handles has 8 writable slots and count is writable.
+        // SAFETY: handles has the advertised number of writable slots and count is writable.
         let rv = unsafe {
             (f.C_FindObjects)(
                 session,
@@ -377,7 +390,7 @@ mod probe {
         mechanism_type: CkMechanismType,
         key: CkObjectHandle,
     ) {
-        let hash: Vec<u8> = (1_u8..=32).collect();
+        let hash: Vec<u8> = (1_u8..=SHA256_BYTES).collect();
         let payload = if mechanism_type == CKM_RSA_PKCS {
             let mut data = DIGEST_INFO_SHA256_PREFIX.to_vec();
             data.extend_from_slice(&hash);
@@ -430,7 +443,7 @@ mod probe {
     }
 
     /// Software-verify probe, PIN-free: an all-zero signature of the
-    /// right length must come back `CKR_SIGNATURE_INVALID (0x00c0)`
+    /// right length must come back `CKR_SIGNATURE_INVALID`
     /// after real math against the token's cached public key --
     /// proving the whole `C_VerifyInit` / `C_Verify` path without a
     /// valid signature in hand.
@@ -440,13 +453,15 @@ mod probe {
         mechanism_type: CkMechanismType,
         key: CkObjectHandle,
     ) {
-        let hash: Vec<u8> = (1_u8..=48).collect();
         let (payload, sig_len) = if mechanism_type == CKM_RSA_PKCS {
             let mut data = DIGEST_INFO_SHA256_PREFIX.to_vec();
-            data.extend_from_slice(hash.get(..32).unwrap_or(&hash));
-            (data, 384_usize)
+            data.extend(1_u8..=SHA256_BYTES);
+            (data, RSA_3072_SIGNATURE_BYTES)
         } else {
-            (hash, 96_usize)
+            (
+                (1_u8..=SHA384_BYTES).collect::<Vec<_>>(),
+                P384_SIGNATURE_BYTES,
+            )
         };
         let mut mechanism = CkMechanism {
             mechanism: mechanism_type,
@@ -472,7 +487,7 @@ mod probe {
             )
         };
         println!(
-            "verify probe: mechanism={mechanism_type:#06x} rv={rv:#06x} (expect 0x00c0 signature-invalid for the all-zero signature)"
+            "verify probe: mechanism={mechanism_type:#06x} rv={rv:#06x} (expect CKR_SIGNATURE_INVALID for the all-zero signature)"
         );
     }
 
@@ -481,9 +496,9 @@ mod probe {
     fn discover(f: &CkFunctionList) -> Result<(CkSlotId, CkMechanismType), String> {
         let mut info = CkInfo {
             cryptoki_version: refineid_pkcs11::ck::CkVersion { major: 0, minor: 0 },
-            manufacturer_id: [0; 32],
+            manufacturer_id: Default::default(),
             flags: 0,
-            library_description: [0; 32],
+            library_description: Default::default(),
             library_version: refineid_pkcs11::ck::CkVersion { major: 0, minor: 0 },
         };
         // SAFETY: info is a valid writable CK_INFO.
@@ -646,12 +661,12 @@ mod probe {
     }
 
     /// Zeroed `CK_TOKEN_INFO` for the out-parameter call.
-    const fn default_token_info() -> CkTokenInfo {
+    fn default_token_info() -> CkTokenInfo {
         CkTokenInfo {
-            label: [0; 32],
-            manufacturer_id: [0; 32],
-            model: [0; 16],
-            serial_number: [0; 16],
+            label: Default::default(),
+            manufacturer_id: Default::default(),
+            model: Default::default(),
+            serial_number: Default::default(),
             flags: 0,
             ul_max_session_count: 0,
             ul_session_count: 0,
@@ -665,7 +680,7 @@ mod probe {
             ul_free_private_memory: 0,
             hardware_version: refineid_pkcs11::ck::CkVersion { major: 0, minor: 0 },
             firmware_version: refineid_pkcs11::ck::CkVersion { major: 0, minor: 0 },
-            utc_time: [0; 16],
+            utc_time: Default::default(),
         }
     }
 

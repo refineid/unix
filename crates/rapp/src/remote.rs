@@ -876,7 +876,7 @@ fn read_host_name() -> String {
 }
 
 /// The names a system reports before it has been given one.
-const UNSET_HOST_NAMES: [&str; 2] = ["localhost", "(none)"];
+const UNSET_HOST_NAMES: &[&str] = &["localhost", "(none)"];
 
 /// What joins the operating system's name to the host name in this
 /// computer's display name (section 4.3 item 3).
@@ -1829,10 +1829,10 @@ mod tests {
     #[test]
     fn this_computer_names_itself_by_its_system_and_host() {
         assert_eq!(desk().as_str(), "Linux - alpha-desk");
-        let long_host = "\u{e9}".repeat(refineid_rapp::DISPLAY_NAME_MAX_BYTES);
+        let long_host = "é".repeat(refineid_rapp::DISPLAY_NAME_MAX_BYTES);
         let name = super::display_name_of("Linux", &long_host);
         assert!(name.as_str().len() <= refineid_rapp::DISPLAY_NAME_MAX_BYTES);
-        assert!(name.as_str().starts_with("Linux - \u{e9}"));
+        assert!(name.as_str().starts_with("Linux - é"));
         assert!(
             super::local_display_name()
                 .as_str()
