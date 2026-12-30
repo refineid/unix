@@ -101,7 +101,7 @@ fn workspace_root() -> Result<PathBuf, String> {
 }
 
 fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
-    validate_cargo_targets(root)?;
+    let targets = validate_cargo_targets(root)?;
 
     let mut errors = Vec::new();
     for entry in WalkDir::new(root)
@@ -110,7 +110,7 @@ fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
     {
         let entry = entry.map_err(|error| format!("cannot walk source tree: {error}"))?;
         reject_source_tree_symlink(&entry)?;
-        if !entry.file_type().is_file() || entry.path().extension() != Some(OsStr::new("rs")) {
+        if !entry.file_type().is_file() || !rust_file(entry.path()) {
             continue;
         }
         let rel = relative_posix_path(root, entry.path())?;
@@ -126,6 +126,7 @@ fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
         root,
         mode,
         matches!(mode, DiffMode::Staged),
+        &targets,
     )?);
 
     if errors.is_empty() {
@@ -160,8 +161,18 @@ fn git_command(root: &Path, preserve_hook_env: bool) -> Command {
             cmd.env_remove(key);
         }
     }
-    cmd.arg("-C").arg(root);
+    cmd.args(["--no-replace-objects", "-C"]).arg(root);
     cmd
+}
+
+fn rust_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+}
+
+fn cargo_manifest(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Cargo.toml"))
 }
 
 /// Inspect every tracked source in the index or pushed tree, even when
@@ -172,6 +183,7 @@ fn check_git_sources(
     root: &Path,
     mode: &DiffMode,
     preserve_hook_env: bool,
+    targets: &[PathBuf],
 ) -> Result<Vec<String>, String> {
     let mut list = git_command(root, preserve_hook_env);
     match mode {
@@ -193,6 +205,7 @@ fn check_git_sources(
     const GIT_REGULAR: &str = "100644";
     const GIT_EXECUTABLE: &str = "100755";
     const GIT_SUBMODULE: &str = "160000";
+    let mut tracked = std::collections::BTreeSet::new();
     for record in records.split_terminator(GIT_PATH_TERMINATOR) {
         let (header, rel) = record.split_once('\t').ok_or("missing Git path")?;
         let fields: Vec<_> = header.split_whitespace().collect();
@@ -206,8 +219,12 @@ fn check_git_sources(
             _ => return Err(format!("unsupported Git file mode: {rel}")),
         }
         let path = Path::new(rel);
-        let manifest = path.file_name() == Some(OsStr::new("Cargo.toml"));
-        if !manifest && path.extension() != Some(OsStr::new("rs")) {
+        let manifest = cargo_manifest(path);
+        if manifest && path.file_name() != Some(OsStr::new("Cargo.toml")) {
+            return Err(format!("noncanonical Cargo manifest name: {rel}"));
+        }
+        tracked.insert(path);
+        if !manifest && !rust_file(path) {
             continue;
         }
         let blob = git_command(root, preserve_hook_env)
@@ -218,7 +235,10 @@ fn check_git_sources(
             return Err(format!("cannot read Git blob for {rel}"));
         }
         if manifest {
-            if fs::read(root.join(path)).ok().as_deref() != Some(blob.stdout.as_slice()) {
+            let checkout =
+                fs::read_to_string(root.join(path)).map_err(|error| error.to_string())?;
+            let tracked = std::str::from_utf8(&blob.stdout).map_err(|error| error.to_string())?;
+            if checkout.replace("\r\n", "\n") != tracked.replace("\r\n", "\n") {
                 return Err(format!("Cargo manifest differs from Git snapshot: {rel}"));
             }
             continue;
@@ -230,6 +250,36 @@ fn check_git_sources(
                 .map(|violation| format!("{} (Git snapshot)", format_violation(violation))),
         );
     }
+    for source in targets {
+        if !tracked.contains(source.as_path()) {
+            return Err(format!(
+                "Cargo target missing in Git snapshot: {}",
+                source.display()
+            ));
+        }
+    }
+
+    // A deleted manifest retained on disk can make cargo metadata pass
+    // even though the committed workspace would be incomplete.
+    for entry in WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| is_source_tree_entry(root, e))
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_type().is_file() && cargo_manifest(entry.path()) {
+            let path = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?;
+            if !tracked.contains(path) {
+                return Err(format!(
+                    "Cargo manifest missing in Git snapshot: {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
     Ok(errors)
 }
 
@@ -285,7 +335,7 @@ fn inspect_rust_source(path: &Path, source: &str) -> Result<Vec<Violation>, Stri
     Ok(violations)
 }
 
-fn validate_cargo_targets(root: &Path) -> Result<(), String> {
+fn validate_cargo_targets(root: &Path) -> Result<Vec<PathBuf>, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .arg("metadata")
@@ -307,7 +357,11 @@ fn validate_cargo_targets(root: &Path) -> Result<(), String> {
     validate_cargo_metadata(root, &metadata)
 }
 
-fn validate_cargo_metadata(root: &Path, metadata: &serde_json::Value) -> Result<(), String> {
+fn validate_cargo_metadata(
+    root: &Path,
+    metadata: &serde_json::Value,
+) -> Result<Vec<PathBuf>, String> {
+    let mut workspace_sources = Vec::new();
     let packages = metadata
         .get("packages")
         .and_then(serde_json::Value::as_array)
@@ -338,10 +392,18 @@ fn validate_cargo_metadata(root: &Path, metadata: &serde_json::Value) -> Result<
             let source = Path::new(source);
             if is_path_package || source.starts_with(root) {
                 validate_cargo_target_source(root, source)?;
+                if !is_ignored_root_path(root, source) {
+                    workspace_sources.push(
+                        source
+                            .strip_prefix(root)
+                            .map_err(|error| error.to_string())?
+                            .to_path_buf(),
+                    );
+                }
             }
         }
     }
-    Ok(())
+    Ok(workspace_sources)
 }
 
 fn validate_cargo_target_source(root: &Path, source: &Path) -> Result<(), String> {
@@ -1155,20 +1217,7 @@ mod tests {
         fs::create_dir_all(root.join("src")).expect("fixture dir created");
 
         let git = |args: &[&str]| {
-            let mut cmd = process::Command::new("git");
-            for key in [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_INDEX_FILE",
-                "GIT_COMMON_DIR",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            ] {
-                cmd.env_remove(key);
-            }
-            let status = cmd
-                .arg("-C")
-                .arg(&root)
+            let status = super::git_command(&root, false)
                 .args(args)
                 .status()
                 .expect("git command runs");
@@ -1192,7 +1241,7 @@ mod tests {
 
         fs::write(root.join("src/lib.rs"), "fn f() {}").expect("clean working copy");
         let staged_errors =
-            check_git_sources(&root, &DiffMode::Staged, false).expect("check index");
+            check_git_sources(&root, &DiffMode::Staged, false, &[]).expect("check index");
         assert!(
             !staged_errors.is_empty(),
             "staged check must reject modified magic hex line"
@@ -1200,7 +1249,7 @@ mod tests {
 
         git(&["-c", "core.hooksPath=/dev/null", "commit", "-qm", "edit"]);
         assert!(
-            !check_git_sources(&root, &DiffMode::Staged, false)
+            !check_git_sources(&root, &DiffMode::Staged, false, &[])
                 .expect("unchanged index")
                 .is_empty()
         );
@@ -1209,7 +1258,7 @@ mod tests {
             head: head.to_owned(),
         };
         let head_errors =
-            check_git_sources(&root, &range("HEAD~1", "HEAD"), false).expect("check HEAD");
+            check_git_sources(&root, &range("HEAD~1", "HEAD"), false, &[]).expect("check HEAD");
         assert!(
             !head_errors.is_empty(),
             "diff-base check must reject committed magic hex line"
@@ -1224,7 +1273,8 @@ mod tests {
         );
         fs::write(root.join("src/lib.rs"), cleaned).expect("write cleaned file");
         git(&["add", "src/lib.rs"]);
-        let clean_errors = check_git_sources(&root, &DiffMode::Staged, false).expect("check index");
+        let clean_errors =
+            check_git_sources(&root, &DiffMode::Staged, false, &[]).expect("check index");
         assert!(
             clean_errors.is_empty(),
             "named constants must pass: {clean_errors:?}"
@@ -1233,11 +1283,45 @@ mod tests {
         // Committing the clean file makes HEAD clean, while targeting the
         // non-HEAD commit (`HEAD~1`) via `--diff-head` still rejects it.
         git(&["-c", "core.hooksPath=/dev/null", "commit", "-qm", "clean"]);
-        let non_head_errors =
-            check_git_sources(&root, &range("HEAD~2", "HEAD~1"), false).expect("check non-HEAD");
+        let non_head_errors = check_git_sources(&root, &range("HEAD~2", "HEAD~1"), false, &[])
+            .expect("check non-HEAD");
         assert!(
             !non_head_errors.is_empty(),
             "diff-head check must inspect the targeted commit rather than HEAD"
+        );
+
+        let missing = [Path::new("src/bin/missing.rs").to_path_buf()];
+        assert!(check_git_sources(&root, &DiffMode::Staged, false, &missing).is_err());
+        let lower = root.join("cargo.toml");
+        fs::write(&lower, "[workspace]").expect("wrong case");
+        git(&["add", "cargo.toml"]);
+        assert!(check_git_sources(&root, &DiffMode::Staged, false, &[]).is_err());
+        git(&["rm", "-f", "cargo.toml"]);
+
+        let manifest = root.join("Cargo.toml");
+        fs::write(&manifest, "[workspace]\n").expect("write manifest");
+        git(&["add", "Cargo.toml"]);
+        fs::write(&manifest, "[workspace]\r\n").expect("checkout line endings");
+        assert!(
+            check_git_sources(&root, &DiffMode::Staged, false, &[])
+                .expect("CRLF")
+                .is_empty()
+        );
+        fs::write(&manifest, "[package]\n").expect("unstaged change");
+        assert!(check_git_sources(&root, &DiffMode::Staged, false, &[]).is_err());
+        git(&["rm", "--cached", "-f", "Cargo.toml"]);
+        assert!(check_git_sources(&root, &DiffMode::Staged, false, &[]).is_err());
+        fs::remove_file(manifest).expect("delete manifest");
+
+        // A local replacement must not hide a mixed-case source blob.
+        fs::write(root.join("src/helper.RS"), legacy_after).expect("source");
+        git(&["add", "src/helper.RS"]);
+        git(&["replace", ":src/helper.RS", "HEAD:src/lib.rs"]);
+        fs::write(root.join("src/helper.RS"), cleaned).expect("unstaged repair");
+        assert!(
+            !check_git_sources(&root, &DiffMode::Staged, false, &[])
+                .expect("original blob")
+                .is_empty()
         );
 
         fs::remove_dir_all(&root).expect("fixture dir cleaned up");

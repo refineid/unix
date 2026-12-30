@@ -468,6 +468,19 @@ impl From<ReaderPickError> for CardCheckError {
     }
 }
 
+/// Only public inspection can request power-up. Take the slot and event
+/// count from the same observation. Never choose between matching cards.
+fn sole_mute_slot<'a>(
+    slots: &'a [refineid_pcsc::ReaderInfo],
+    filter: Option<&ReaderFilter>,
+) -> Option<&'a refineid_pcsc::ReaderInfo> {
+    let mut matching = slots.iter().filter(|slot| {
+        slot.card_present && filter.is_none_or(|f| slot.id.as_str().contains(f.as_str()))
+    });
+    let slot = matching.next()?;
+    (slot.card_mute && matching.next().is_none()).then_some(slot)
+}
+
 /// Walk every FINEID-responding reader (or the subset filtered
 /// by `options.reader_filter`) and produce one
 /// [`CardCheckReport`] per card.
@@ -480,6 +493,13 @@ pub fn check_all(
     options: &CardCheckOptions<'_>,
 ) -> Result<Vec<CardCheckReport>, CardCheckError> {
     let filter = options.reader_filter.clone().map(ReaderFilter::new);
+    // A failed insertion reset may persist until SCardConnect. This opens
+    // no credential session. Discover identities from scratch afterwards.
+    if options.can.is_none()
+        && let Some(slot) = sole_mute_slot(&backend.enumerate()?, filter.as_ref())
+    {
+        backend.wake_mute_for_inspection(slot)?;
+    }
     let picks = match enumerate_fineid_readers(&backend, filter.as_ref()) {
         Ok(picks) if !picks.is_empty() => picks,
         Ok(_) | Err(ReaderPickError::NoFineidCard { .. }) => {
@@ -3426,6 +3446,56 @@ mod tests {
         check_true(
             !rendered_changed.contains("Change PIN 2 so you can sign documents."),
             "changed PIN2 omits signing blocker notice",
+        )
+    }
+
+    #[test]
+    fn only_a_single_matching_mute_slot_is_eligible_for_power_up() -> TestResult {
+        use refineid_pcsc::{ReaderFilter, ReaderId, ReaderInfo};
+        let mute = ReaderInfo {
+            id: ReaderId::new("Synthetic Card Reader A".into()),
+            card_present: true,
+            card_mute: true,
+            card_events: 1,
+        };
+        let other = ReaderInfo {
+            id: ReaderId::new("Synthetic Card Reader B".into()),
+            ..mute.clone()
+        };
+        let ready = ReaderInfo {
+            card_mute: false,
+            ..other.clone()
+        };
+        let empty = ReaderInfo {
+            card_present: false,
+            ..ready.clone()
+        };
+        let only_a = ReaderFilter::new(mute.id.as_str());
+        let inventory = [mute.clone(), other];
+        check_true(
+            super::sole_mute_slot(&inventory, None).is_none(),
+            "no ambiguous wake",
+        )?;
+        check_true(
+            super::sole_mute_slot(&inventory, Some(&only_a))
+                .is_some_and(|slot| slot.id == mute.id && slot.card_events == mute.card_events),
+            "retain matching insertion",
+        )?;
+        check_true(
+            super::sole_mute_slot(std::slice::from_ref(&ready), None).is_none(),
+            "no wake when ready",
+        )?;
+        check_true(
+            super::sole_mute_slot(&[ready, mute.clone()], None).is_none(),
+            "no wake alongside another card",
+        )?;
+        check_true(
+            super::sole_mute_slot(&[empty], None).is_none(),
+            "no wake for empty slot",
+        )?;
+        check_true(
+            super::sole_mute_slot(&[mute], None).is_some(),
+            "one present mute card",
         )
     }
 
