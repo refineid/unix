@@ -102,7 +102,7 @@ else
         run_lane "source checks" sh "$root/tools/run-source-checks.sh" --diff-base "$base_rev" --diff-head "$head_rev"
     else
         # The pre-push hook checks out the exact pushed tree for full runs.
-        run_lane "source checks" sh "$root/tools/run-source-checks.sh" --diff-base HEAD --diff-head HEAD
+        run_lane "source checks" sh "$root/tools/run-source-checks.sh" --diff-base HEAD --diff-head "$head_rev"
     fi
 
     # Keep RUSTFLAGS clean so Cargo reuses the warm dev/test cache; clippy -- -D warnings

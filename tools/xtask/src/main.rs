@@ -110,7 +110,7 @@ fn check_magic_numbers(root: &Path, mode: &DiffMode) -> Result<(), String> {
     {
         let entry = entry.map_err(|error| format!("cannot walk source tree: {error}"))?;
         reject_source_tree_symlink(&entry)?;
-        if !entry.file_type().is_file() || entry.path().extension() != Some(OsStr::new("rs")) {
+        if !entry.file_type().is_file() || !rust_file(entry.path()) {
             continue;
         }
         let rel = relative_posix_path(root, entry.path())?;
@@ -160,8 +160,18 @@ fn git_command(root: &Path, preserve_hook_env: bool) -> Command {
             cmd.env_remove(key);
         }
     }
-    cmd.arg("-C").arg(root);
+    cmd.args(["--no-replace-objects", "-C"]).arg(root);
     cmd
+}
+
+fn rust_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+}
+
+fn cargo_manifest(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("Cargo.toml"))
 }
 
 /// Inspect every tracked source in the index or pushed tree, even when
@@ -193,6 +203,7 @@ fn check_git_sources(
     const GIT_REGULAR: &str = "100644";
     const GIT_EXECUTABLE: &str = "100755";
     const GIT_SUBMODULE: &str = "160000";
+    let mut manifests = std::collections::BTreeSet::new();
     for record in records.split_terminator(GIT_PATH_TERMINATOR) {
         let (header, rel) = record.split_once('\t').ok_or("missing Git path")?;
         let fields: Vec<_> = header.split_whitespace().collect();
@@ -206,8 +217,8 @@ fn check_git_sources(
             _ => return Err(format!("unsupported Git file mode: {rel}")),
         }
         let path = Path::new(rel);
-        let manifest = path.file_name() == Some(OsStr::new("Cargo.toml"));
-        if !manifest && path.extension() != Some(OsStr::new("rs")) {
+        let manifest = cargo_manifest(path);
+        if !manifest && !rust_file(path) {
             continue;
         }
         let blob = git_command(root, preserve_hook_env)
@@ -218,7 +229,11 @@ fn check_git_sources(
             return Err(format!("cannot read Git blob for {rel}"));
         }
         if manifest {
-            if fs::read(root.join(path)).ok().as_deref() != Some(blob.stdout.as_slice()) {
+            manifests.insert(path);
+            let checkout =
+                fs::read_to_string(root.join(path)).map_err(|error| error.to_string())?;
+            let tracked = std::str::from_utf8(&blob.stdout).map_err(|error| error.to_string())?;
+            if checkout.replace("\r\n", "\n") != tracked.replace("\r\n", "\n") {
                 return Err(format!("Cargo manifest differs from Git snapshot: {rel}"));
             }
             continue;
@@ -230,6 +245,27 @@ fn check_git_sources(
                 .map(|violation| format!("{} (Git snapshot)", format_violation(violation))),
         );
     }
+    // A deleted manifest retained on disk can make cargo metadata pass
+    // even though the committed workspace would be incomplete.
+    for entry in WalkDir::new(root)
+        .into_iter()
+        .filter_entry(|e| is_source_tree_entry(root, e))
+    {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_type().is_file() && cargo_manifest(entry.path()) {
+            let path = entry
+                .path()
+                .strip_prefix(root)
+                .map_err(|error| error.to_string())?;
+            if !manifests.contains(path) {
+                return Err(format!(
+                    "Cargo manifest missing in Git snapshot: {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+
     Ok(errors)
 }
 
@@ -1155,20 +1191,7 @@ mod tests {
         fs::create_dir_all(root.join("src")).expect("fixture dir created");
 
         let git = |args: &[&str]| {
-            let mut cmd = process::Command::new("git");
-            for key in [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_INDEX_FILE",
-                "GIT_COMMON_DIR",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            ] {
-                cmd.env_remove(key);
-            }
-            let status = cmd
-                .arg("-C")
-                .arg(&root)
+            let status = super::git_command(&root, false)
                 .args(args)
                 .status()
                 .expect("git command runs");
@@ -1238,6 +1261,32 @@ mod tests {
         assert!(
             !non_head_errors.is_empty(),
             "diff-head check must inspect the targeted commit rather than HEAD"
+        );
+
+        let manifest = root.join("Cargo.toml");
+        fs::write(&manifest, "[workspace]\n").expect("write manifest");
+        git(&["add", "Cargo.toml"]);
+        fs::write(&manifest, "[workspace]\r\n").expect("checkout line endings");
+        assert!(
+            check_git_sources(&root, &DiffMode::Staged, false)
+                .expect("CRLF")
+                .is_empty()
+        );
+        fs::write(&manifest, "[package]\n").expect("unstaged change");
+        assert!(check_git_sources(&root, &DiffMode::Staged, false).is_err());
+        git(&["rm", "--cached", "-f", "Cargo.toml"]);
+        assert!(check_git_sources(&root, &DiffMode::Staged, false).is_err());
+        fs::remove_file(manifest).expect("delete manifest");
+
+        // A local replacement must not hide a mixed-case source blob.
+        fs::write(root.join("src/helper.RS"), legacy_after).expect("source");
+        git(&["add", "src/helper.RS"]);
+        git(&["replace", ":src/helper.RS", "HEAD:src/lib.rs"]);
+        fs::write(root.join("src/helper.RS"), cleaned).expect("unstaged repair");
+        assert!(
+            !check_git_sources(&root, &DiffMode::Staged, false)
+                .expect("original blob")
+                .is_empty()
         );
 
         fs::remove_dir_all(&root).expect("fixture dir cleaned up");
