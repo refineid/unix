@@ -664,10 +664,14 @@ Fetch missing issuers over HTTP via AIA caIssuers.
 .Op Cm status | on | off
 .Op Fl -reader Ar substr
 .Xc
-Show or set the keyboard (HID) interface of an ACS reader.
-A phone hides its on-screen keyboard while the reader acts as a
-keyboard.
-The new mode takes effect when the reader is plugged in again.
+Show or set the USB keyboard on one ACS ACR1581 reader.
+A phone may hide its on-screen keyboard while the reader acts as a keyboard.
+Use
+.Fl -reader
+to select a unique contactless (PICC) interface by name substring.
+The PC/SC driver must allow CCID escape commands.
+The reader keeps its smart-card function in both modes.
+Reconnect the reader after a change.
 Setting the mode prints nothing on success.
 .Bl -tag -width Ds
 .It Cm status

@@ -45,8 +45,6 @@ pub mod exit_status;
 pub mod http;
 pub mod phone_sign;
 pub mod pin_source;
-pub mod reader_keyboard;
-pub mod reader_mode;
 pub mod scs_backend;
 pub mod scs_identity;
 pub mod scs_server;

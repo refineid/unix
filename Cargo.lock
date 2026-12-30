@@ -2012,11 +2012,13 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "refineid-apdu",
+ "refineid-atr",
  "refineid-auth",
  "refineid-card-ops",
  "refineid-cms",
  "refineid-digest",
  "refineid-doc-sign",
+ "refineid-pace",
  "refineid-pcsc",
  "refineid-pkcs15",
  "refineid-remote",
@@ -2045,6 +2047,7 @@ dependencies = [
  "curve25519-dalek",
  "getrandom 0.4.4",
  "hmac",
+ "refineid-web-eid",
  "sha2",
  "snow",
  "subtle",
@@ -2136,6 +2139,13 @@ name = "refineid-unix-pkcs11-local"
 version = "26.12.30"
 dependencies = [
  "refineid-pkcs11",
+]
+
+[[package]]
+name = "refineid-web-eid"
+version = "26.12.30"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
