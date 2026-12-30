@@ -70,6 +70,7 @@
 
 use alloc::fmt;
 
+mod android_nfc;
 pub mod argv;
 pub mod card;
 pub mod card_decrypt_auth;

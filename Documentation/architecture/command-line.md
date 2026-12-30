@@ -124,6 +124,19 @@ images and neither prints nor stores personal data. Only the phone
 handles credential prompts. A failed request ends the command. A local
 read requires a separate invocation.
 
+## Android NFC inspection
+
+Run `refineid android nfc` with the RefineID debug app in the foreground
+on a phone authorized for USB or wireless debugging. With multiple adb
+transports, set `ANDROID_SERIAL` to one entry from `adb devices`.
+
+The command reads one public snapshot over adb. It sends no APDUs and
+requires no RAPP pairing. A recognized tag can report its ISO-DEP radio
+type, access method, PACE entry count and a profile hint. For a known
+Finnish passport, `refineid -v android nfc` adds the PC/SC reference ATR
+from Core. Android reports NFC-A historical bytes rather than a PC/SC ATR.
+The profile cannot establish identity or grant a document capability.
+
 ## Reader sharing
 
 `refineid reader mode` and `refineid reader mode status` only read the

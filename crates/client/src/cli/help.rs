@@ -81,7 +81,7 @@ impl Block {
             | VerbTag::PhoneUnpair
             | VerbTag::PhoneAuth => Self::Phone,
             VerbTag::Verify | VerbTag::CertShow | VerbTag::CertChain => Self::Offline,
-            VerbTag::ReaderKeyboard | VerbTag::ReaderMode => Self::Reader,
+            VerbTag::AndroidNfc | VerbTag::ReaderKeyboard | VerbTag::ReaderMode => Self::Reader,
         }
     }
 }
@@ -122,6 +122,7 @@ impl Tier {
             | VerbTag::Verify
             | VerbTag::CertShow
             | VerbTag::CertChain
+            | VerbTag::AndroidNfc
             | VerbTag::ReaderKeyboard
             | VerbTag::ReaderMode => Self::Expert,
         }
