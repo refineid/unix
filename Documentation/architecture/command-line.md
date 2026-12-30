@@ -149,7 +149,15 @@ requires exactly one matching ACR1581 contact (ICC) interface. Use
 `--reader SUBSTR` to narrow the selection. Only an explicit mode change
 can write, and the command checks both the acknowledgement and a fresh
 read before reporting success. The PC/SC driver must allow CCID escape
-commands. The separate `reader keyboard` command uses the PICC interface.
+commands.
+
+Use `refineid reader keyboard status` on the contactless (PICC) interface
+to inspect USB keyboard emulation. `off` keeps only the smart-card reader.
+`on` adds a keyboard, which may hide a phone's on-screen keyboard. Reconnect
+the reader after changing the setting. Select one reader with `--reader`
+if more than one matches. Neither command targets a SAM. Core keeps one
+PC/SC handle for the read, change and confirmation. A failed write is
+never replayed.
 
 ## Why
 

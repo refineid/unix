@@ -311,7 +311,7 @@ _refineid_reader() {
   if _refineid_verbs; then
     local -a verbs
     verbs=(
-      'keyboard:show or set an ACS reader'\''s keyboard mode'
+      'keyboard:show or set ACR1581 USB keyboard mode'
       'mode:show or set ACR1581 contact and NFC sharing'
       'help:show the reader commands'
     )

@@ -181,7 +181,7 @@ impl VerbTag {
             Self::CertShow => "print a certificate",
             Self::CertChain => "walk a certificate chain to its root",
             Self::AndroidNfc => "inspect NFC on an Android development phone",
-            Self::ReaderKeyboard => "show or set an ACS reader's keyboard mode",
+            Self::ReaderKeyboard => "show or set ACR1581 USB keyboard mode",
             Self::ReaderMode => "show or set ACR1581 contact and NFC sharing",
         }
     }
@@ -212,8 +212,8 @@ impl VerbTag {
             Self::CertShow => super::cert_show::HELP,
             Self::CertChain => super::cert_chain::HELP,
             Self::AndroidNfc => super::android_nfc::HELP,
-            Self::ReaderKeyboard => super::reader_keyboard::HELP,
-            Self::ReaderMode => super::reader_mode::HELP,
+            Self::ReaderKeyboard => super::reader::KEYBOARD_HELP,
+            Self::ReaderMode => super::reader::MODE_HELP,
         }
     }
 
@@ -294,10 +294,14 @@ impl VerbTag {
                 }
                 Verb::AndroidNfc
             }
-            Self::ReaderMode => Verb::ReaderMode(super::reader_mode::ReaderModeArgs::parse(rest)?),
-            Self::ReaderKeyboard => {
-                Verb::ReaderKeyboard(super::reader_keyboard::ReaderKeyboardArgs::parse(rest)?)
-            }
+            Self::ReaderMode => Verb::ReaderMode(super::reader::ReaderArgs::parse(
+                refineid_pcsc::acr1581::Setting::ContactPriority,
+                rest,
+            )?),
+            Self::ReaderKeyboard => Verb::ReaderKeyboard(super::reader::ReaderArgs::parse(
+                refineid_pcsc::acr1581::Setting::UsbKeyboard,
+                rest,
+            )?),
             Self::Verify => Verb::Verify(super::verify::VerifyArgs::parse(rest)?),
             Self::CertShow => Verb::CertShow(super::cert_show::CertShowArgs::parse(rest)?),
             Self::CertChain => Verb::CertChain(super::cert_chain::CertChainArgs::parse(rest)?),
@@ -352,9 +356,9 @@ pub enum Verb {
     /// Query the debug app on an Android phone.
     AndroidNfc,
     /// Control the reader keyboard.
-    ReaderKeyboard(super::reader_keyboard::ReaderKeyboardArgs),
+    ReaderKeyboard(super::reader::ReaderArgs),
     /// ACS contact and contactless interface sharing.
-    ReaderMode(super::reader_mode::ReaderModeArgs),
+    ReaderMode(super::reader::ReaderArgs),
     /// `verify` -- offline signature verify.
     Verify(super::verify::VerifyArgs),
     /// `cert show` -- pretty-print a cert file.
@@ -430,8 +434,7 @@ impl Verb {
             Self::PinChange(a) => a.run(verbose),
             Self::PinUnblock(a) => a.run(verbose),
             Self::AndroidNfc => super::android_nfc::run(verbose),
-            Self::ReaderKeyboard(a) => a.run(verbose),
-            Self::ReaderMode(a) => a.run(verbose),
+            Self::ReaderKeyboard(a) | Self::ReaderMode(a) => a.run(verbose),
             Self::Verify(a) => a.run(),
             Self::CertShow(a) => a.run(),
             Self::CertChain(a) => a.run(),
