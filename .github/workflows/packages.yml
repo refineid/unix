@@ -60,10 +60,13 @@ jobs:
           persist-credentials: false
           submodules: true
       - id: resolve
+        env:
+          BUILD_ONLY: ${{ inputs.build_only }}
+          REPUBLISH_PAGES: ${{ inputs.republish_pages }}
         run: |
           [ -z "${REFINEID_BUILD_MARK+set}" ] || { echo "::error::a release carries no REFINEID_BUILD_MARK"; exit 1; }
           day="$(script/version.sh --day)"
-          if [ "${{ inputs.build_only && inputs.republish_pages }}" = true ]; then
+          if [ "$BUILD_ONLY" = true ] && [ "$REPUBLISH_PAGES" = true ]; then
             echo "::error::Choose either build_only or republish_pages"
             exit 1
           fi
