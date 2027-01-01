@@ -90,7 +90,7 @@ getrandom = "0.4"
 zeroize = { version = "1", features = ["zeroize_derive"] }
 
 # Echo-off PIN prompt for the CLI paths. PIN bytes never hit argv, env, or logs.
-rpassword = "7"
+rpassword = "8"
 
 # P-256 for the SCS localhost identity: key generation, PKCS#8 storage,
 # and the self-signed certificate's ECDSA signature.
