@@ -25,11 +25,29 @@ criteria = "safe-to-deploy"
 delta = "0.5.1 -> 0.6.0"
 notes = "Pure safe Rust migration to polyval 0.7 and edition 2024; removes opaque-debug dependency. No unsafe code."
 
+[[audits.libc]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "0.2.191 -> 0.2.192"
+notes = "Routine libc bindings update: new platform constants and declarations (QTE, Emscripten wasm64, WASI, AIX, Android, Linux mount/capget/fsverity, BSD, Haiku, Hurd, Illumos, NetBSD, NuttX, OpenBSD, QNX, Redox, Solaris), ESP-IDF fixes, and a breaking type change for deprecated CLONE_CLEAR_SIGHAND/CLONE_INTO_CGROUP constants on Linux-GNU. No unsafe code or behavior changes on Apple/Windows targets used here."
+
 [[audits.polyval]]
 who = "Petri Koistinen"
 criteria = "safe-to-deploy"
 delta = "0.6.2 -> 0.7.3"
 notes = "Refactors software and SIMD (x86 avx+pclmulqdq, aarch64 pmull) GF(2^128) backends behind cpufeatures InitToken runtime guards, removing union/ManuallyDrop/transmute from autodetect; restores Zeroize on FieldElement."
+
+[[audits.rpassword]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "7.5.5 -> 8.0.0"
+notes = "Major release with breaking API changes, none used by this workspace: the deprecated read_password_from_bufread and prompt_password_from_bufread functions are removed; Config and ConfigBuilder are now lifetime-parameterized and input_reader/output_writer borrow &mut dyn Read/Write instead of taking 'static boxed readers; input_data uses an owned Cursor; prompt_password_with_config writes and flushes the prompt directly. The CLI only calls prompt_password(impl ToString), whose signature is unchanged, and the build check passed. On Windows rpassword now uses windows-sys 0.101."
+
+[[audits.rustix]]
+who = "Petri Koistinen"
+criteria = "safe-to-deploy"
+delta = "1.1.6 -> 1.1.7"
+notes = "Patch release with portability and bug fixes: Apple weak mknodat fallback for old OS versions, MaybeUninit::zeroed replaces uninit before fstat/statx/fstatfs, f_favail bug fix in statvfs conversion, non-panicking Errno::try_from_raw_os_error/try_from_errno, futex timeout as u32, FUTEX_FD now always returns NOSYS (deprecated), Unix socket path with full sun_path accepted on Linux, shm open adds NOFOLLOW, select fd_set length assertions, FreeBSD procctl and fcntl_getlk map negative PIDs to None, Redox/NuttX/Horizon/linux_kernel cfg fixes, termios flag bitcasts. Runtime module file renamed with identical contents. Requires libc 0.2.192."
 
 [[audits.winnow]]
 who = "Petri Koistinen"
@@ -49,3 +67,17 @@ user-id = 6025
 start = "2020-09-09"
 end = "2027-12-11"
 notes = "Aligned with mozilla and bytecode-alliance imported trust entries for rust-lang/socket2; Mozilla audits cover 0.4.4 -> 0.6.3."
+
+[[trusted.tokio]]
+criteria = "safe-to-deploy"
+user-id = 6741 # Alice Ryhl (Darksonn)
+start = "2020-12-25"
+end = "2027-10-26"
+notes = "Tokio maintainer (Darksonn); aligned with mozilla and bytecode-alliance imported trust entries for tokio-rs/tokio."
+
+[[trusted.windows-sys]]
+criteria = "safe-to-deploy"
+user-id = 64539 # Kenny Kerr (kennykerr)
+start = "2021-11-15"
+end = "2027-12-09"
+notes = "Windows bindings crate maintained by Kenny Kerr; aligned with mozilla and bytecode-alliance imported trust entries for microsoft/windows-rs."
