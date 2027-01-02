@@ -19,22 +19,22 @@ exclude = ["core"]
 # YY.M.D, the UTC day the code last changed, stamped by the pre-commit
 # hook (tools/version-stamp.sh). refineid_client::VERSION appends the
 # build number B for the project version YY.M.D.B.
-version = "26.12.31"
+version = "27.1.2"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Petri Koistinen"]
 repository = "https://github.com/refineid/unix"
 
 [workspace.dependencies]
-# Workspace-internal crates. Version "26" matches any 26.x.y (CalVer year 26);
-# members refer to these via `<crate>.workspace = true`. No wildcards.
-refineid-client = { path = "crates/client", version = "26" }
-refineid-dev-errors = { path = "crates/dev-errors", version = "26" }
-refineid-gui-core = { path = "crates/gui-core", version = "26" }
-refineid-gui-fltk = { path = "crates/gui-fltk", version = "26" }
-refineid-gui-gtk4 = { path = "crates/gui-gtk4", version = "26" }
-refineid-lib-tls = { path = "crates/tls", version = "26" }
-refineid-rapp-core = { path = "crates/rapp", version = "26" }
+# Workspace-internal crates (all `publish = false`); members refer to
+# these via `<crate>.workspace = true` by path without pinning a CalVer year.
+refineid-client = { path = "crates/client" }
+refineid-dev-errors = { path = "crates/dev-errors" }
+refineid-gui-core = { path = "crates/gui-core" }
+refineid-gui-fltk = { path = "crates/gui-fltk" }
+refineid-gui-gtk4 = { path = "crates/gui-gtk4" }
+refineid-lib-tls = { path = "crates/tls" }
+refineid-rapp-core = { path = "crates/rapp" }
 
 # Authoritative smart-card, eMRTD, document-signing, RAPP, and PKCS#11 core crates
 # (pinned via the `core` SHA-256 Git submodule).

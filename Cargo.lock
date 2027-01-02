@@ -553,7 +553,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -803,7 +803,7 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-apdu"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "refineid-build-number",
  "zeroize",
@@ -1750,11 +1750,11 @@ dependencies = [
 
 [[package]]
 name = "refineid-atr"
-version = "26.12.30"
+version = "27.1.1"
 
 [[package]]
 name = "refineid-auth"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "getrandom 0.4.4",
  "hmac",
@@ -1769,15 +1769,15 @@ dependencies = [
 
 [[package]]
 name = "refineid-ber"
-version = "26.12.30"
+version = "27.1.1"
 
 [[package]]
 name = "refineid-build-number"
-version = "26.12.30"
+version = "27.1.1"
 
 [[package]]
 name = "refineid-card-ops"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "hex",
  "refineid-apdu",
@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-client"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -1833,7 +1833,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-cms"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "base64ct",
  "const-oid",
@@ -1851,11 +1851,11 @@ dependencies = [
 
 [[package]]
 name = "refineid-dev-errors"
-version = "26.12.31"
+version = "27.1.2"
 
 [[package]]
 name = "refineid-digest"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "md-5",
  "sha1",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-doc-sign"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "base64ct",
  "const-oid",
@@ -1893,7 +1893,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-emrtd"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "refineid-apdu",
  "refineid-ber",
@@ -1905,7 +1905,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "refineid-dev-errors",
  "refineid-gui-core",
@@ -1915,7 +1915,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui-core"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "refineid-apdu",
  "refineid-auth",
@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui-fltk"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "fltk",
  "refineid-auth",
@@ -1948,7 +1948,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-gui-gtk4"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "gtk4",
  "refineid-auth",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-lib-tls"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "refineid-doc-sign",
  "rustls",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pace"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "aes",
  "bp384",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pcsc"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "pcsc",
  "refineid-apdu",
@@ -2007,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pkcs11"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -2031,7 +2031,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-pkcs15"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "refineid-apdu",
  "refineid-ber",
@@ -2040,7 +2040,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "base64ct",
  "chacha20poly1305",
@@ -2056,7 +2056,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp-core"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -2069,7 +2069,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-rapp-requester"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "getrandom 0.4.4",
  "refineid-cms",
@@ -2083,14 +2083,14 @@ dependencies = [
 
 [[package]]
 name = "refineid-remote"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "refineid-digest",
 ]
 
 [[package]]
 name = "refineid-scs"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -2108,7 +2108,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-sign"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "refineid-apdu",
  "refineid-auth",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "refineid-unix-pkcs11"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "libc",
  "refineid-cms",
@@ -2136,21 +2136,21 @@ dependencies = [
 
 [[package]]
 name = "refineid-unix-pkcs11-local"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "refineid-pkcs11",
 ]
 
 [[package]]
 name = "refineid-web-eid"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "sha2",
 ]
 
 [[package]]
 name = "refineid-x509"
-version = "26.12.30"
+version = "27.1.1"
 dependencies = [
  "const-oid",
  "refineid-ber",
@@ -2235,7 +2235,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2292,7 +2292,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2944,7 +2944,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3119,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "26.12.31"
+version = "27.1.2"
 dependencies = [
  "proc-macro2",
  "rustc_lexer",
