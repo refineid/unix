@@ -18,36 +18,59 @@ Usage:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 import os
 import pathlib
 import re
 import subprocess
 import sys
-from typing import Callable, Iterable, Iterator, Literal
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass
+from typing import Literal
 
 NUL = b"\x00"
 LEGACY_YEAR = "2026"
 REGULAR_MODES = frozenset({"100644", "100755"})
 OID_RE = re.compile(r"^[0-9a-f]{40}$|^[0-9a-f]{64}$")
-BOT_AUTHOR_EMAILS = frozenset({
-    "49699333+dependabot[bot]@users.noreply.github.com",
-})
-CONTROLLER_BOT_EMAILS = frozenset({
-    "368564779+refineid-dependabot-automerge[bot]@users.noreply.github.com",
-})
-BOT_COMMITTER_EMAILS = BOT_AUTHOR_EMAILS | frozenset({
-    "noreply@github.com",
-})
-CONTROLLER_MERGE_COMMITTER_EMAILS = CONTROLLER_BOT_EMAILS | frozenset({
-    "noreply@github.com",
-})
+BOT_AUTHOR_EMAILS = frozenset(
+    {
+        "49699333+dependabot[bot]@users.noreply.github.com",
+    }
+)
+CONTROLLER_BOT_EMAILS = frozenset(
+    {
+        "368564779+refineid-dependabot-automerge[bot]@users.noreply.github.com",
+    }
+)
+BOT_COMMITTER_EMAILS = BOT_AUTHOR_EMAILS | frozenset(
+    {
+        "noreply@github.com",
+    }
+)
+CONTROLLER_MERGE_COMMITTER_EMAILS = CONTROLLER_BOT_EMAILS | frozenset(
+    {
+        "noreply@github.com",
+    }
+)
 CONTROLLER_MERGE_SUBJECT_RE = re.compile(r"^Merge branch '[^']+' into dependabot/")
 
 SLASH_EXTS = (
-    ".kt", ".kts", ".rs", ".java", ".swift",
-    ".c", ".h", ".cpp", ".hpp", ".m", ".mm",
-    ".cs", ".js", ".ts", ".mjs", ".cjs", ".go",
+    ".kt",
+    ".kts",
+    ".rs",
+    ".java",
+    ".swift",
+    ".c",
+    ".h",
+    ".cpp",
+    ".hpp",
+    ".m",
+    ".mm",
+    ".cs",
+    ".js",
+    ".ts",
+    ".mjs",
+    ".cjs",
+    ".go",
 )
 HASH_EXTS = (".py", ".sh", ".rb", ".pl", ".nix")
 HOOK_PREFIXES = ("git/hook/", ".githooks/", "githooks/", "Scripts/githooks/")
@@ -56,6 +79,7 @@ DATED_COPYRIGHT_RE = re.compile(
     r"(?i)\bcopyright(?::|[ \t]*(?:\(c\)|©))?[ \t\"'`*:]*"
     r"(?P<year>\d{4}(?:[ \t]*-[ \t]*\d{4})?)[ \t]+petri[ \t]+koistinen\b"
 )
+OWNER_NAME_RE = re.compile(r"(?i)petri[ \t]+koistinen|refineid")
 
 Scope = Literal["touched", "tree"]
 
@@ -135,6 +159,7 @@ def git_ok(repo: pathlib.Path, *args: str) -> bool:
         subprocess.run(
             ["git", *args],
             cwd=repo,
+            check=False,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         ).returncode
@@ -160,9 +185,7 @@ def should_skip_common(rel: str) -> bool:
         return True
     if "vendor" in parts:
         return True
-    if "/tests/ui/" in ("/" + rel):
-        return True
-    return False
+    return "/tests/ui/" in ("/" + rel)
 
 
 def comment_prefix(rel: str) -> str | None:
@@ -184,7 +207,7 @@ def make_context(
 ) -> FileContext:
     if b"\x00" in data:
         return FileContext(path, mode, data, None, (), scope, label)
-    text = data.decode("utf-8", errors="ignore")
+    text = data.decode("utf-8", errors="replace")
     return FileContext(path, mode, data, text, tuple(text.splitlines()), scope, label)
 
 
@@ -200,13 +223,22 @@ def _spdx_header_line_index(lines: tuple[str, ...]) -> int:
 
 
 def check_spdx_source_header(ctx: FileContext) -> list[str]:
-    if should_skip_common(ctx.path) or ctx.text is None:
+    if should_skip_common(ctx.path):
         return []
     prefix = comment_prefix(ctx.path)
     if prefix is None:
         return []
+    if ctx.text is None:
+        return [
+            f"{_format_loc(ctx)}: source/script file contains NUL byte; expected UTF-8 text"
+        ]
     head = "\n".join(ctx.lines[:10])
-    if "Copyright" in head and "Petri Koistinen" not in head and "RefineID" not in head:
+    head_ignored = "\n".join(
+        ctx.data.decode("utf-8", errors="ignore").splitlines()[:10]
+    )
+    if ("Copyright" in head or "Copyright" in head_ignored) and not (
+        OWNER_NAME_RE.search(head) or OWNER_NAME_RE.search(head_ignored)
+    ):
         return []
     idx = _spdx_header_line_index(ctx.lines)
     spdx_line = f"{prefix} SPDX-License-Identifier: Apache-2.0"
@@ -221,9 +253,7 @@ def check_spdx_source_header(ctx: FileContext) -> list[str]:
     spdx_ok = len(ctx.lines) > idx + 1 and ctx.lines[idx + 1] == spdx_line
     if not copyright_ok or not spdx_ok:
         return [
-            f"{_format_loc(ctx)}: expected:\n"
-            f"  {prefix} Copyright Petri Koistinen\n"
-            f"  {spdx_line}"
+            f"{_format_loc(ctx)}: expected:\n  {prefix} Copyright Petri Koistinen\n  {spdx_line}"
         ]
     return []
 
@@ -235,25 +265,40 @@ def check_yearless_copyright(ctx: FileContext) -> list[str]:
         return []
     spdx_prefix = comment_prefix(ctx.path)
     header_line_no = _spdx_header_line_index(ctx.lines) + 1 if spdx_prefix else None
+    header_failed: bool | None = None
     errors: list[str] = []
-    for line_no, line in enumerate(ctx.lines, start=1):
-        match = DATED_COPYRIGHT_RE.search(line)
-        if not match:
-            continue
-        year = match.group("year").strip()
-        if ctx.scope == "tree" and year == LEGACY_YEAR:
-            continue
-        if (
-            header_line_no is not None
-            and line_no == header_line_no
-            and line.startswith(f"{spdx_prefix} Copyright ")
-        ):
-            # Already reported with full two-line guidance by check_spdx_source_header.
-            continue
-        errors.append(
-            f"{_format_loc(ctx, line_no)}: dated copyright notice ({year}); "
-            "use yearless 'Copyright Petri Koistinen'"
+    seen_lines: set[int] = set()
+    candidate_views = [ctx.lines]
+    if "\ufffd" in ctx.text:
+        candidate_views.append(
+            tuple(ctx.data.decode("utf-8", errors="ignore").splitlines())
         )
+    for lines in candidate_views:
+        for line_no, line in enumerate(lines, start=1):
+            if line_no in seen_lines:
+                continue
+            match = DATED_COPYRIGHT_RE.search(line)
+            if not match:
+                continue
+            year = match.group("year").strip()
+            if ctx.scope == "tree" and year == LEGACY_YEAR:
+                continue
+            if (
+                header_line_no is not None
+                and line_no == header_line_no
+                and line.startswith(f"{spdx_prefix} Copyright ")
+            ):
+                if header_failed is None:
+                    header_failed = bool(check_spdx_source_header(ctx))
+                if header_failed:
+                    # Already reported with full two-line guidance by check_spdx_source_header.
+                    seen_lines.add(line_no)
+                    continue
+            seen_lines.add(line_no)
+            errors.append(
+                f"{_format_loc(ctx, line_no)}: dated copyright notice ({year}); "
+                "use yearless 'Copyright Petri Koistinen'"
+            )
     return errors
 
 
@@ -326,6 +371,7 @@ def peel_to_commit(repo: pathlib.Path, oid: str) -> str | None:
     res = subprocess.run(
         ["git", "rev-parse", "--verify", f"{oid}^{{commit}}"],
         cwd=repo,
+        check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         text=True,
@@ -337,7 +383,9 @@ def peel_to_commit(repo: pathlib.Path, oid: str) -> str | None:
 
 def is_bot_only_range(repo: pathlib.Path, base: str, head: str) -> bool:
     rev_spec = head if base == empty_tree_oid(repo) else f"{base}..{head}"
-    out = git_bytes(repo, "log", "--format=%P%x1f%ae%x1f%ce%x1f%s", rev_spec).decode("utf-8")
+    out = git_bytes(repo, "log", "--format=%P%x1f%ae%x1f%ce%x1f%s", rev_spec).decode(
+        "utf-8"
+    )
     records = [line for line in out.splitlines() if line]
     if not records:
         return False
@@ -345,7 +393,9 @@ def is_bot_only_range(repo: pathlib.Path, base: str, head: str) -> bool:
         parts = record.split("\x1f", 3)
         if len(parts) != 4:
             return False
-        parents, author_email, committer_email, subject = (part.strip() for part in parts)
+        parents, author_email, committer_email, subject = (
+            part.strip() for part in parts
+        )
         parent_count = len(parents.split())
         if parent_count <= 1:
             if author_email not in BOT_AUTHOR_EMAILS:
@@ -366,7 +416,11 @@ def is_bot_only_range(repo: pathlib.Path, base: str, head: str) -> bool:
 
 
 def check_commit(repo: pathlib.Path) -> list[str]:
-    base = "HEAD" if git_ok(repo, "rev-parse", "--verify", "HEAD") else empty_tree_oid(repo)
+    base = (
+        "HEAD"
+        if git_ok(repo, "rev-parse", "--verify", "HEAD")
+        else empty_tree_oid(repo)
+    )
     entries = diff_entries(repo, "--cached", base)
     if not entries:
         return []
@@ -412,16 +466,7 @@ def check_range(
     return failures
 
 
-def resolve_push_base(
-    repo: pathlib.Path,
-    remote: str,
-    local_oid: str,
-    remote_oid: str,
-) -> str:
-    if not is_zero_oid(remote_oid):
-        remote_commit = peel_to_commit(repo, remote_oid)
-        if remote_commit and git_ok(repo, "merge-base", "--is-ancestor", remote_commit, local_oid):
-            return remote_commit
+def _main_merge_base(repo: pathlib.Path, remote: str, local_oid: str) -> str | None:
     candidates = [
         f"refs/remotes/{remote}/main",
         f"refs/remotes/{remote}/HEAD",
@@ -433,8 +478,35 @@ def resolve_push_base(
         if ref in seen:
             continue
         seen.add(ref)
-        if git_ok(repo, "rev-parse", "--verify", ref) and git_ok(repo, "merge-base", local_oid, ref):
+        if git_ok(repo, "rev-parse", "--verify", ref) and git_ok(
+            repo, "merge-base", local_oid, ref
+        ):
             return git_text(repo, "merge-base", local_oid, ref)
+    return None
+
+
+def resolve_push_base(
+    repo: pathlib.Path,
+    remote: str,
+    local_oid: str,
+    remote_oid: str,
+    local_ref: str = "",
+) -> str:
+    main_mb = _main_merge_base(repo, remote, local_oid)
+    if local_ref.startswith("refs/tags/"):
+        if main_mb is not None:
+            return main_mb
+        return empty_tree_oid(repo)
+    if local_ref and local_ref != "refs/heads/main" and main_mb is not None:
+        return main_mb
+    if not is_zero_oid(remote_oid):
+        remote_commit = peel_to_commit(repo, remote_oid)
+        if remote_commit and git_ok(
+            repo, "merge-base", "--is-ancestor", remote_commit, local_oid
+        ):
+            return remote_commit
+    if main_mb is not None:
+        return main_mb
     return empty_tree_oid(repo)
 
 
@@ -454,7 +526,7 @@ def check_push(repo: pathlib.Path, remote: str, stdin_text: str) -> list[str]:
         if len(fields) != 4:
             failures.append(f"pre-push: malformed update record: {line!r}")
             continue
-        local_ref, local_oid, _remote_ref, remote_oid = fields
+        local_ref, local_oid, remote_ref, remote_oid = fields
         if not OID_RE.fullmatch(local_oid) or not OID_RE.fullmatch(remote_oid):
             failures.append(f"pre-push: invalid OID in update record: {line!r}")
             continue
@@ -464,8 +536,11 @@ def check_push(repo: pathlib.Path, remote: str, stdin_text: str) -> list[str]:
         if local_commit is None:
             # Tag pointing to a non-commit object (e.g. blob/tree) introduces no commits.
             continue
-        base = resolve_push_base(repo, remote, local_commit, remote_oid)
-        short_ref = local_ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
+        effective_ref = remote_ref if remote_ref.startswith("refs/") else local_ref
+        base = resolve_push_base(
+            repo, remote, local_commit, remote_oid, local_ref=effective_ref
+        )
+        short_ref = effective_ref.removeprefix("refs/heads/").removeprefix("refs/tags/")
         failures.extend(check_range(repo, base, local_commit, label=short_ref))
     return failures
 
@@ -528,7 +603,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("commit", help="Check staged index blobs (pre-commit).")
 
-    push_p = sub.add_parser("push", help="Check pushed ref updates from stdin (pre-push).")
+    push_p = sub.add_parser(
+        "push", help="Check pushed ref updates from stdin (pre-push)."
+    )
     push_p.add_argument("remote", nargs="?", default="origin", help="Remote name.")
 
     range_p = sub.add_parser("range", help="Check files changed between base and head.")
@@ -537,11 +614,16 @@ def build_parser() -> argparse.ArgumentParser:
     range_p.add_argument(
         "--allow-bot-scope",
         action="store_true",
-        help="Allow Dependabot-only single-parent ranges (with verified bot author/committer) to keep legacy 2026 headers.",
+        help=(
+            "Allow Dependabot-only ranges (with verified bot author/committer) "
+            "to keep legacy 2026 headers."
+        ),
     )
 
     tree_p = sub.add_parser("tree", help="Audit all tracked files in tree scope.")
-    tree_p.add_argument("--rev", default=None, help="Git revision to inspect (default: working tree).")
+    tree_p.add_argument(
+        "--rev", default=None, help="Git revision to inspect (default: working tree)."
+    )
 
     return parser
 
@@ -557,7 +639,11 @@ def main(argv: list[str] | None = None) -> int:
         failures = check_push(repo, args.remote, stdin_text)
     elif args.command == "range":
         head = git_text(repo, "rev-parse", args.head)
-        base = args.base if is_zero_oid(args.base) else git_text(repo, "rev-parse", args.base)
+        base = (
+            args.base
+            if is_zero_oid(args.base)
+            else git_text(repo, "rev-parse", args.base)
+        )
         failures = check_range(repo, base, head, allow_bot_scope=args.allow_bot_scope)
     elif args.command == "tree" or args.command is None:
         failures = check_tree(repo, getattr(args, "rev", None))
