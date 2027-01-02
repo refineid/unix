@@ -29,4 +29,4 @@ jobs:
           persist-credentials: false
 
       - name: Enforce touched-files gate
-        uses: refineid/.github/actions/touched-files-gate@a0f9d087f4de7c52a29b62f151cbe7871c8ee36c # main
+        uses: refineid/.github/actions/touched-files-gate@12968bf6a0a4c1189037d98d101c4070d1df857a # main
