@@ -131,7 +131,9 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
     fi
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/unix-push.XXXXXX")
     git worktree add --detach --quiet "$tmp" "$local_sha"
-    trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT INT TERM
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"' EXIT
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"; exit 130' INT
+    trap 'git worktree remove --force "$tmp"; rm -f "$updates"; exit 143' TERM
     echo "pre-push: verifying $(git rev-parse --short "$local_sha") in a clean worktree"
     target_dir="${CARGO_TARGET_DIR:-${TMPDIR:-/tmp}/refineid-unix-pushed-commit}"
     if [ -n "$scope_base" ]; then
@@ -140,5 +142,7 @@ while read -r _local_ref local_sha _remote_ref remote_sha; do
         (cd "$tmp" && git submodule update --init --quiet && CARGO_TARGET_DIR="$target_dir" "$tmp/tools/verify-push.sh" --full)
     fi
     git worktree remove --force "$tmp"
-    trap 'rm -f "$updates"' EXIT INT TERM
+    trap 'rm -f "$updates"' EXIT
+    trap 'rm -f "$updates"; exit 130' INT
+    trap 'rm -f "$updates"; exit 143' TERM
 done < "$updates"
