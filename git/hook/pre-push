@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -21,7 +21,9 @@ is_zero_oid() {
 
 check_commit_identities() {
     range="$1"
-    bad=$(git log --format='%H|%an <%ae>|%cn <%ce>' "$range" | while IFS='|' read -r sha author committer; do
+    log_out=$(git log --format='%H|%an <%ae>|%cn <%ce>' "$range")
+    [ -n "$log_out" ] || return 0
+    bad=$(printf '%s\n' "$log_out" | while IFS='|' read -r sha author committer; do
         if [ "$author" != "$expected_ident" ]; then
             printf '%s author=%s\n' "$sha" "$author"
         elif [ "$committer" != "$expected_ident" ] && [ "$committer" != "$github_committer" ]; then
@@ -35,6 +37,11 @@ check_commit_identities() {
     fi
 }
 
+peel_commit() {
+    oid="$1"
+    git rev-parse --verify "${oid}^{commit}" 2>/dev/null || return 1
+}
+
 remote="${1:-origin}"
 updates=$(mktemp "${TMPDIR:-/tmp}/unix-push-updates.XXXXXX")
 trap 'rm -f "$updates"' EXIT INT TERM
@@ -45,18 +52,31 @@ if [ -s "$updates" ]; then
         if is_zero_oid "$local_sha"; then
             continue
         fi
-        if is_zero_oid "$remote_sha"; then
-            base=$(git merge-base "$local_sha" "refs/remotes/$remote/main" 2>/dev/null || true)
-            if [ -n "$base" ]; then
-                check_commit_identities "$base..$local_sha"
-            else
-                check_commit_identities "$local_sha"
-            fi
+        local_commit=$(peel_commit "$local_sha" || true)
+        if [ -z "$local_commit" ]; then
+            continue
+        fi
+        remote_commit=""
+        if ! is_zero_oid "$remote_sha"; then
+            remote_commit=$(peel_commit "$remote_sha" || true)
+        fi
+        if [ -n "$remote_commit" ] && git merge-base --is-ancestor "$remote_commit" "$local_commit" 2>/dev/null; then
+            check_commit_identities "$remote_commit..$local_commit"
         else
-            check_commit_identities "$remote_sha..$local_sha"
+            base=$(git merge-base "$local_commit" "refs/remotes/$remote/main" 2>/dev/null \
+                || git merge-base "$local_commit" "refs/remotes/origin/main" 2>/dev/null \
+                || true)
+            if [ -n "$base" ]; then
+                check_commit_identities "$base..$local_commit"
+            else
+                check_commit_identities "$local_commit"
+            fi
         fi
     done < "$updates"
 fi
+
+# Unconditional touched-files linter gate (runs before any fast-path).
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/touched-files-gate.py" push "$remote" < "$updates"
 
 if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" push "$remote" < "$updates"; then
     exit 0

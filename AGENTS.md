@@ -56,8 +56,10 @@ Read the canonical policies in `refineid/core` before making changes:
 
 - **Identity & messages:** Author and Committer must be
   `Petri Koistinen <petri.koistinen@refineid.fi>`. Imperative commits,
-  no trailers or AI attribution. New source and script files carry
-  `Copyright YEAR Petri Koistinen` and `SPDX-License-Identifier: Apache-2.0`.
+  no trailers or AI attribution. New and touched source and script files
+  carry yearless `Copyright Petri Koistinen` and
+  `SPDX-License-Identifier: Apache-2.0` (enforced on commit, push, and CI
+  by `tools/touched-files-gate.py`).
 - **Branching:** small, low-risk edits may commit directly to `main` once
   `git/hook/` passes. Features, risky changes, or parallel work use a
   worktree under `~/rid/wt/unix-<topic>` and a squash-merged PR.

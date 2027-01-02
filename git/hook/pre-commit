@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -19,6 +19,9 @@ if [ "$author_ident" != "$expected_ident" ] || [ "$committer_ident" != "$expecte
 fi
 
 root=$(git rev-parse --show-toplevel)
+
+# Unconditional touched-files linter gate (runs before any fast-path).
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/touched-files-gate.py" commit
 
 # Only an entirely prose-only staged change takes the documentation lane.
 if PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/documentation-gate.py" commit; then

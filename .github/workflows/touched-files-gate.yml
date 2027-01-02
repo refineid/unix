@@ -1,0 +1,32 @@
+# Copyright Petri Koistinen
+# SPDX-License-Identifier: Apache-2.0
+name: Touched files gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  touched-files-gate:
+    name: Touched files gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Enforce touched-files gate
+        uses: refineid/.github/actions/touched-files-gate@a0f9d087f4de7c52a29b62f151cbe7871c8ee36c # main
