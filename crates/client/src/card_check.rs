@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! `refineid card`: unified per-card readout.
@@ -2361,8 +2361,10 @@ fn render_dg14_info(f: &mut fmt::Formatter<'_>, info: &Dg14SecurityInfo) -> fmt:
             version,
             ..
         } => {
-            let v = version.map_or_else(String::new, |n| format!(" v{n}"));
-            writeln!(f, "                     CA protocol: {protocol_label}{v}")?;
+            writeln!(
+                f,
+                "                     CA protocol: {protocol_label} v{version}"
+            )?;
         }
         Dg14SecurityInfo::ChipAuthenticationPublicKeyInfo { public_key, .. } => {
             writeln!(f, "                     CA pubkey:   {public_key:?}")?;
