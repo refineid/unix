@@ -1,4 +1,4 @@
-// Copyright 2026 Petri Koistinen
+// Copyright Petri Koistinen
 // SPDX-License-Identifier: Apache-2.0
 
 //! `refineid card decrypt-auth`: RSA-PKCS1v15 decrypt with the
@@ -27,9 +27,7 @@ use refineid_pcsc::{
 };
 use refineid_pkcs15::{ChipSerial, Pkcs15Ops as _};
 use refineid_sign::commands::DecipherAlgRef;
-use refineid_sign::{
-    KeyRef, RSA_3072_MODULUS_BYTES, RsaCryptogram, SignError, SignOps as _, SignScheme,
-};
+use refineid_sign::{RSA_3072_MODULUS_BYTES, RsaCryptogram, SignError, SignOps as _};
 
 use crate::pin_source::{PinEntryError, PinSource};
 
@@ -288,9 +286,8 @@ where
             | VerifyOutcome::Other(_)) => return Err(DecryptAuthError::PinRejected(rejected)),
         }
 
-        let scheme = SignScheme::from(numbering);
         transport
-            .decipher_rsa(scheme, KeyRef::Auth, DecipherAlgRef::RSA_PKCS1, &cryptogram)
+            .decipher_rsa(DecipherAlgRef::RSA_PKCS1, &cryptogram)
             .map_err(|e| match e {
                 SignError::Transport(t) => DecryptAuthError::Transport(format!("{t}")),
                 SignError::Outcome(o) => DecryptAuthError::Transport(format!("{o}")),
