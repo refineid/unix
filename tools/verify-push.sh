@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -131,8 +131,43 @@ else
         run_lane "cargo audit" cargo audit -D warnings
     fi
     if [ "$RUN_VET" = "1" ] && [ -d "$root/supply-chain" ] && command -v cargo-vet > /dev/null 2>&1; then
+        check_vet_prune() {
+            (
+                set -eu
+                tmp_store=$(mktemp -d "${TMPDIR:-/tmp}/refineid-vet-prune.XXXXXX")
+                trap 'rm -rf "$tmp_store"' EXIT
+                trap 'rm -rf "$tmp_store"; exit 130' INT
+                trap 'rm -rf "$tmp_store"; exit 143' TERM
+                cp -R "$root/supply-chain/." "$tmp_store/"
+                cargo vet prune --locked --store-path "$tmp_store"
+                if ! diff -ru "$root/supply-chain" "$tmp_store"; then
+                    echo "pre-push: stale cargo-vet entries in supply-chain/; run 'cargo vet prune'" >&2
+                    exit 1
+                fi
+            )
+        }
         run_lane "cargo vet" cargo vet --locked
+        run_lane "cargo vet prune (check)" check_vet_prune
     fi
+fi
+
+if command -v semgrep > /dev/null 2>&1; then
+    run_semgrep_check() {
+        if [ -n "$base_rev" ]; then
+            PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import pathlib, subprocess, sys
+base, head = sys.argv[1], sys.argv[2]
+out = subprocess.check_output(["git", "diff", "--name-only", "--diff-filter=ACMR", "-z", base, head])
+files = [p.decode("utf-8") for p in out.split(bytes([0])) if p and pathlib.Path(p.decode("utf-8")).is_file()]
+if not files:
+    sys.exit(0)
+sys.exit(subprocess.call(["semgrep", "scan", "--config", "p/default", "--metrics=off", "--disable-version-check", "--error", "--", *files]))
+' "$base_rev" "$head_rev"
+        else
+            semgrep scan --config p/default --metrics=off --disable-version-check --error
+        fi
+    }
+    run_lane "semgrep" run_semgrep_check
 fi
 
 if ! git diff --exit-code --quiet; then
