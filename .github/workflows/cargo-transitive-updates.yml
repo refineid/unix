@@ -48,7 +48,7 @@ jobs:
           OUT_PATH: ${{ runner.temp }}/open-prs.json
         run: |
           set -euo pipefail
-          gh api --paginate --slurp "repos/${GH_REPO}/pulls?state=open&per_page=100" --jq 'add // []' > "${OUT_PATH}"
+          gh api --paginate --slurp "repos/${GH_REPO}/pulls?state=open&per_page=100" | jq 'add // []' > "${OUT_PATH}"
 
       - name: Select actionable transitive Cargo update
         id: select
