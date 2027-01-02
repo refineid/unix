@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -18,6 +18,6 @@ if command -v brew > /dev/null 2>&1; then
     fi
 fi
 
-PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/check-spdx-headers.py" --staged
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/touched-files-gate.py" commit
 sh "$root/tools/run-source-checks.sh" --staged
 echo "pre-commit gates passed"

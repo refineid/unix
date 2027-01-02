@@ -1,5 +1,5 @@
 #!/bin/sh
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 # Keep this script 100% POSIX sh compatible.
 #
@@ -22,6 +22,7 @@ fi
 
 "$root/tools/verify-hygiene.sh"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-documentation-gate.py"
+PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-touched-files-gate.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-workflow-policy.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-push-scope.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$root/tools/test-version-stamp.py"
