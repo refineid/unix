@@ -1,4 +1,4 @@
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 name: refresh-vet-imports
 
@@ -49,8 +49,15 @@ jobs:
         run: |
           set -euo pipefail
           echo "base_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          cargo vet regenerate imports
-          cargo vet --locked
+          # Regeneration can prune exemptions. Verify only the new lock against checked-in policy.
+          store=$(mktemp -d)
+          trap 'rm -rf "$store"' EXIT
+          cp -R supply-chain/. "$store/"
+          cargo vet regenerate imports --store-path "$store"
+          test -f "$store/imports.lock"
+          test ! -L "$store/imports.lock"
+          cp "$store/imports.lock" supply-chain/imports.lock
+          cargo vet --locked --no-minimize-exemptions
           PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
           import hashlib
           import json

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright 2026 Petri Koistinen
+# Copyright Petri Koistinen
 # SPDX-License-Identifier: Apache-2.0
 """Validate GitHub Actions workflow security and policy invariants.
 
@@ -10,6 +10,9 @@ Usage:
 from __future__ import annotations
 
 import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -51,6 +54,39 @@ def split_jobs(source: str) -> dict[str, str]:
 
 
 class WorkflowPolicyTests(unittest.TestCase):
+    def test_vet_refresh_preserves_exemptions(self) -> None:
+        refresh = split_jobs(self.workflows["refresh-vet-imports.yml"])["refresh"]
+        script = refresh.split("id: regen", 1)[1].split("run: |", 1)[1]
+        commands = textwrap.dedent(script.split("PYTHONDONTWRITEBYTECODE", 1)[0])
+        # Simulate cargo-vet pruning config during regeneration.
+        stub = """
+        git() { echo base; }
+        GITHUB_OUTPUT=/dev/null
+        cargo() {
+            if [[ "$*" == "vet regenerate imports --store-path "* ]]; then
+                test "$(cat "$5/config.toml")" = original
+                echo pruned > "$5/config.toml"
+                echo refreshed > "$5/imports.lock"
+            else
+                test "$*" = "vet --locked --no-minimize-exemptions"
+                test "$(cat supply-chain/config.toml)" = original
+                test "$(cat supply-chain/imports.lock)" = refreshed
+                echo verified
+            fi
+        }
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "supply-chain"
+            store.mkdir()
+            (store / "config.toml").write_text("original")
+            (store / "imports.lock").write_text("old")
+            result = subprocess.run(
+                ["bash", "-c", stub + commands],
+                cwd=tmp, check=True, capture_output=True, text=True,
+            )
+            self.assertEqual(result.stdout.strip(), "verified")
+            self.assertEqual((store / "config.toml").read_text(), "original")
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.workflows = {
